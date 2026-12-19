@@ -43,6 +43,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export GSETTINGS_SCHEMA_DIR="${HERE}/usr/share/glib-2.0/schemas"
+export REQLAB_PKGDATADIR="${HERE}/usr/share/reqlab"
+export REQLAB_LOCALEDIR="${HERE}/usr/share/locale"
 exec "${HERE}/usr/bin/reqlab" "$@"
 EOF
 chmod +x "${APPDIR}/AppRun"

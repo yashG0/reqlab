@@ -172,7 +172,7 @@ class CollectionsView(Gtk.Box):
             self._content_box.remove(child)
 
         collections = self.repository.list_collections()
-        requests = self.repository.list_requests()
+        requests = self.repository.list_request_summaries()
         has_any = bool(collections or requests)
         self._new_btn.set_visible(has_any)
 
@@ -216,6 +216,13 @@ class CollectionsView(Gtk.Box):
             self._content_box.append(group)
 
         self._stack.set_visible_child_name('list')
+
+    def _emit_open_request(self, request_id: int | None):
+        if request_id is None:
+            return
+        full_req = self.repository.get_request(request_id)
+        if full_req is not None:
+            self.emit('open-request', full_req)
 
     def _toggle_collapsed(self, collection_id: int):
         if collection_id in self._collapsed_ids:
@@ -282,7 +289,7 @@ class CollectionsView(Gtk.Box):
             subtitle=GLib.markup_escape_text(req.url),
         )
         row.set_activatable(True)
-        row.connect('activated', lambda *_, r=req: self.emit('open-request', r))
+        row.connect('activated', lambda *_, rid=req.id: self._emit_open_request(rid))
 
         method_badge = Gtk.Label(label=req.method)
         method_badge.add_css_class('code')

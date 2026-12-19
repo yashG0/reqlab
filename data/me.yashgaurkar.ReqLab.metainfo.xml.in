@@ -29,6 +29,19 @@
   </branding>
 
   <releases>
+    <release version="1.8.0" date="2026-12-19">
+      <description translate="no">
+        <p>Performance engineering release with benchmark harness and SQLite/HTTP optimizations.</p>
+        <ul>
+          <li>Persistent httpx.AsyncClient reuse and streaming responses with 10 MB temp-file spill.</li>
+          <li>Chunked (~64 KB) response buffer insertion and 200 ms debounced find-in-response.</li>
+          <li>SQLite WAL mode, cache_size=16MB, schema v2 indexes, keyset paging, and 1000-entry retention cap.</li>
+          <li>Lightweight request summary queries for Collections (no blob loading on list render).</li>
+          <li>Lazy creation of Collections, History, and Environments views on first visit.</li>
+          <li>Fixed AppImage gresource/locale paths via REQLAB_PKGDATADIR and REQLAB_LOCALEDIR.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.0" date="2026-12-19">
       <description translate="no">
         <p>Typography, smart JSON editor, structured environments, and refined native polish.</p>

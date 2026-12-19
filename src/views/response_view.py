@@ -21,6 +21,7 @@
 
 import logging
 import re
+import shutil
 from gettext import gettext as _
 from urllib.parse import urlsplit
 
@@ -83,6 +84,9 @@ class ResponseView(Gtk.Box):
         self._show_formatted = True
         self._search_context = None
         self._search_settings = None
+        self._search_debounce_id: int | None = None
+        self._insert_idle_id: int | None = None
+        self._insert_generation = 0
 
         self._stack = Gtk.Stack()
         self._stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -455,11 +459,20 @@ class ResponseView(Gtk.Box):
         self.body_view.set_wrap_mode(mode)
 
     def _on_search_changed(self):
-        text = self.search_entry.get_text()
-        if self._search_settings is not None:
-            self._search_settings.set_search_text(text or None)
-        else:
-            self.match_count_label.set_text('')
+        if self._search_debounce_id is not None:
+            GLib.source_remove(self._search_debounce_id)
+            self._search_debounce_id = None
+
+        def apply_search():
+            self._search_debounce_id = None
+            text = self.search_entry.get_text()
+            if self._search_settings is not None:
+                self._search_settings.set_search_text(text or None)
+            else:
+                self.match_count_label.set_text('')
+            return GLib.SOURCE_REMOVE
+
+        self._search_debounce_id = GLib.timeout_add(200, apply_search)
 
     def _update_match_count(self):
         if self._search_context is None:
@@ -511,15 +524,46 @@ class ResponseView(Gtk.Box):
         self.search_entry.grab_focus()
 
     def _refresh_body_text(self):
+        self._insert_generation += 1
+        generation = self._insert_generation
+        if self._insert_idle_id is not None:
+            GLib.source_remove(self._insert_idle_id)
+            self._insert_idle_id = None
+
         if self._current_parsed is None or self._current_parsed.is_binary:
             self.body_buffer.set_text('')
             return
+
         text = (
             self._current_parsed.formatted_body
             if self._show_formatted
             else self._current_parsed.raw_body
         )
-        self.body_buffer.set_text(text)
+
+        # Small responses insert immediately; larger responses insert in ~64 KB chunks.
+        chunk_size = 65536
+        if len(text) <= chunk_size:
+            self.body_buffer.set_text(text)
+            return
+
+        self.body_buffer.set_text('')
+        offset = {'pos': 0}
+
+        def insert_next_chunk():
+            if generation != self._insert_generation:
+                self._insert_idle_id = None
+                return GLib.SOURCE_REMOVE
+            pos = offset['pos']
+            end_pos = min(pos + chunk_size, len(text))
+            end_iter = self.body_buffer.get_end_iter()
+            self.body_buffer.insert(end_iter, text[pos:end_pos])
+            offset['pos'] = end_pos
+            if end_pos >= len(text):
+                self._insert_idle_id = None
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        self._insert_idle_id = GLib.idle_add(insert_next_chunk)
 
     def _update_status_badge(self, status_code: int, reason_phrase: str):
         for css in STATUS_CSS_CLASSES:
@@ -607,8 +651,11 @@ class ResponseView(Gtk.Box):
         if not path or self._current_response is None:
             return
         try:
-            with open(path, 'wb') as fh:
-                fh.write(self._current_response.body_bytes)
+            if self._current_response.temp_file_path:
+                shutil.copyfile(self._current_response.temp_file_path, path)
+            else:
+                with open(path, 'wb') as fh:
+                    fh.write(self._current_response.body_bytes)
         except OSError as exc:
             logger.warning('Failed to write response file %s: %s', path, exc)
             self.emit('toast', _('Could not save file: {err}').format(err=exc))

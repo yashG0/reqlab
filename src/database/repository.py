@@ -237,6 +237,41 @@ class ReqLabRepository:
             ).fetchone()
         return None if row is None else self._row_to_saved_request(row)
 
+    def list_request_summaries(
+        self,
+        collection_id: int | None = None,
+        ungrouped_only: bool = False,
+    ) -> list[SavedRequest]:
+        """Load lightweight request rows without body/params/headers blobs."""
+        cols = 'id, collection_id, name, method, url, body_mode, created_at, updated_at'
+        with self._lock:
+            if ungrouped_only:
+                rows = self._conn.execute(
+                    f'SELECT {cols} FROM requests WHERE collection_id IS NULL ORDER BY updated_at DESC'
+                ).fetchall()
+            elif collection_id is not None:
+                rows = self._conn.execute(
+                    f'SELECT {cols} FROM requests WHERE collection_id = ? ORDER BY name COLLATE NOCASE',
+                    (collection_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    f'SELECT {cols} FROM requests ORDER BY updated_at DESC'
+                ).fetchall()
+        return [
+            SavedRequest(
+                id=row['id'],
+                collection_id=row['collection_id'],
+                name=row['name'],
+                method=row['method'],
+                url=row['url'],
+                body_mode=row['body_mode'],
+                created_at=row['created_at'],
+                updated_at=row['updated_at'],
+            )
+            for row in rows
+        ]
+
     def list_requests(self, collection_id: int | None = None, ungrouped_only: bool = False) -> list[SavedRequest]:
         with self._lock:
             if ungrouped_only:
@@ -340,12 +375,18 @@ class ReqLabRepository:
             executed_at=now,
         )
 
-    def list_history(self, limit: int = 100) -> list[HistoryEntry]:
+    def list_history(self, limit: int = 100, before_id: int | None = None) -> list[HistoryEntry]:
         with self._lock:
-            rows = self._conn.execute(
-                'SELECT * FROM history ORDER BY id DESC LIMIT ?',
-                (limit,),
-            ).fetchall()
+            if before_id is not None:
+                rows = self._conn.execute(
+                    'SELECT * FROM history WHERE id < ? ORDER BY id DESC LIMIT ?',
+                    (before_id, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    'SELECT * FROM history ORDER BY id DESC LIMIT ?',
+                    (limit,),
+                ).fetchall()
         return [
             HistoryEntry(
                 id=row['id'],
@@ -368,6 +409,22 @@ class ReqLabRepository:
     def delete_history_entry(self, entry_id: int) -> None:
         with self._lock, self._conn:
             self._conn.execute('DELETE FROM history WHERE id = ?', (entry_id,))
+
+    def prune_history(self, keep: int = 1000) -> int:
+        """Delete oldest history entries beyond `keep` rows. Returns deleted count."""
+        if keep <= 0:
+            return 0
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                DELETE FROM history
+                WHERE id NOT IN (
+                    SELECT id FROM history ORDER BY id DESC LIMIT ?
+                )
+                """,
+                (keep,),
+            )
+            return cursor.rowcount
 
     def clear_history(self) -> None:
         with self._lock, self._conn:

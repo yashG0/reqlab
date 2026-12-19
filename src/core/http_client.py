@@ -22,6 +22,8 @@
 import asyncio
 from dataclasses import dataclass
 import logging
+import os
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -36,6 +38,7 @@ except ImportError:  # pragma: no cover - exercised in environments without http
     httpx = None  # type: ignore[assignment]
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
+SPILL_THRESHOLD_BYTES = 10 * 1024 * 1024  # 10 MB: stream larger bodies to temp file
 
 
 @dataclass
@@ -54,6 +57,7 @@ class ResponseData:
     http_version: str = ''
     redirect_count: int = 0
     redirect_urls: list[str] = None  # type: ignore[assignment]
+    temp_file_path: str = ''
 
     def __post_init__(self):
         if self.redirect_urls is None:
@@ -190,16 +194,80 @@ def _decode_body(body_bytes: bytes, encoding: str | None) -> str:
 
 
 class HttpClient:
-    """Asynchronous HTTP client powered by httpx."""
+    """Asynchronous HTTP client powered by httpx with connection reuse and streaming."""
 
     def __init__(self, transport: Any = None, default_timeout: float = DEFAULT_TIMEOUT_SECONDS):
         self._transport = transport
         self.default_timeout = default_timeout
+        self._shared_client: Any = None
+        self._shared_follow_redirects: bool | None = None
 
     @staticmethod
     def is_available() -> bool:
         """Return True if httpx is installed and importable."""
         return httpx is not None
+
+    async def _get_or_create_client(self, follow_redirects: bool) -> Any:
+        if (
+            self._shared_client is None
+            or self._shared_client.is_closed
+            or self._shared_follow_redirects != follow_redirects
+        ):
+            if self._shared_client is not None and not self._shared_client.is_closed:
+                await self._shared_client.aclose()
+            self._shared_client = httpx.AsyncClient(
+                transport=self._transport,
+                follow_redirects=follow_redirects,
+            )
+            self._shared_follow_redirects = follow_redirects
+        return self._shared_client
+
+    async def _read_stream_with_spill(
+        self,
+        response: Any,
+        cancel_token: CancellationToken | None,
+    ) -> tuple[bytes, int, str]:
+        """Stream response body; spill to a temp file when exceeding SPILL_THRESHOLD_BYTES."""
+        chunks: list[bytes] = []
+        total_size = 0
+        temp_path = ''
+        temp_file = None
+
+        try:
+            async for chunk in response.aiter_bytes(chunk_size=65536):
+                if cancel_token is not None and cancel_token.is_cancelled():
+                    raise asyncio.CancelledError()
+                total_size += len(chunk)
+                if temp_file is not None:
+                    temp_file.write(chunk)
+                elif total_size > SPILL_THRESHOLD_BYTES:
+                    fd, temp_path = tempfile.mkstemp(prefix='reqlab-resp-', suffix='.bin')
+                    temp_file = os.fdopen(fd, 'wb')
+                    for prev in chunks:
+                        temp_file.write(prev)
+                    chunks.clear()
+                    temp_file.write(chunk)
+                else:
+                    chunks.append(chunk)
+        except Exception:
+            if temp_file is not None:
+                temp_file.close()
+                if temp_path and os.path.exists(temp_path):
+                    os.unlink(temp_path)
+            raise
+        finally:
+            if temp_file is not None:
+                temp_file.close()
+
+        if temp_path:
+            # Keep only the first 512 KB in memory for preview; full body lives in temp_path
+            with open(temp_path, 'rb') as fh:
+                preview_bytes = fh.read(512 * 1024)
+            return preview_bytes, total_size, temp_path
+
+        body_bytes = b''.join(chunks)
+        chunks.clear()
+        return body_bytes, total_size, ''
 
     async def send(
         self,
@@ -208,7 +276,7 @@ class HttpClient:
         cancel_token: CancellationToken | None = None,
         follow_redirects: bool = True,
     ) -> ResponseData:
-        """Send an HTTP request asynchronously and return ResponseData."""
+        """Send an HTTP request asynchronously with streaming and return ResponseData."""
         if httpx is None:
             raise RequestError(
                 error_type='dependency',
@@ -223,21 +291,26 @@ class HttpClient:
             effective_timeout = None
         else:
             effective_timeout = self.default_timeout if timeout is None else timeout
+        req_kwargs['timeout'] = effective_timeout
         start = time.perf_counter()
 
         logger.debug('Sending %s %s', req_kwargs['method'], req_kwargs['url'])
 
+        temp_path = ''
         try:
-            async with httpx.AsyncClient(
-                transport=self._transport,
-                timeout=effective_timeout,
-                follow_redirects=follow_redirects,
-            ) as client:
-                if effective_timeout is not None:
-                    async with asyncio.timeout(effective_timeout):
-                        response = await client.request(**req_kwargs)
-                else:
-                    response = await client.request(**req_kwargs)
+            async def _execute():
+                client = await self._get_or_create_client(follow_redirects)
+                async with client.stream(**req_kwargs) as response:
+                    b_bytes, b_size, t_path = await self._read_stream_with_spill(
+                        response, cancel_token
+                    )
+                    return response, b_bytes, b_size, t_path
+
+            if effective_timeout is not None:
+                async with asyncio.timeout(effective_timeout):
+                    response, body_bytes, total_size, temp_path = await _execute()
+            else:
+                response, body_bytes, total_size, temp_path = await _execute()
         except TimeoutError as exc:
             logger.warning('Request deadline exceeded: %s %s', req_kwargs['method'], req_kwargs['url'])
             raise RequestError(
@@ -276,17 +349,17 @@ class HttpClient:
                             handle.close()
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
-        body_bytes = response.content
         headers_list = list(response.headers.multi_items())
         content_type = response.headers.get('content-type', '')
         body_text = _decode_body(body_bytes, response.encoding)
 
         logger.info(
-            'Response %d %s (%d bytes, %.1f ms)',
+            'Response %d %s (%d bytes, %.1f ms%s)',
             response.status_code,
             response.reason_phrase,
-            len(body_bytes),
+            total_size,
             elapsed_ms,
+            ', spilled' if temp_path else '',
         )
 
         redirect_urls = [str(r.url) for r in getattr(response, 'history', [])]
@@ -298,11 +371,12 @@ class HttpClient:
             body_text=body_text,
             content_type=content_type,
             elapsed_ms=elapsed_ms,
-            size_bytes=len(body_bytes),
+            size_bytes=total_size,
             url=str(response.url),
             http_version=response.http_version,
             redirect_count=len(redirect_urls),
             redirect_urls=redirect_urls,
+            temp_file_path=temp_path,
         )
 
     def send_in_background(

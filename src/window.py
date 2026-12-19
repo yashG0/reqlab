@@ -79,23 +79,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.request_tab_view.connect('close-page', self._on_close_tab_page)
         self.request_tab_view.connect('setup-menu', self._on_tab_setup_menu)
 
-        self.collections_view = CollectionsView(self.repository)
-        self.collections_view.connect('open-request', self._on_open_saved_request)
-        self.collections_view.connect('toast', lambda _v, msg: self.show_toast(msg))
-        self.collections_container.set_child(self.collections_view)
-
-        self.history_view = HistoryView(self.repository)
-        self.history_view.connect('open-history', self._on_open_history_entry)
-        self.history_view.connect('save-history-to-collection', self._on_save_history_to_collection)
-        self.history_view.connect('go-to-request', lambda *_: self.sidebar_list.select_row(self.row_requests))
-        self.history_view.connect('toast', lambda _v, msg: self.show_toast(msg))
-        self.history_view.connect('toast-undo', self._on_toast_undo)
-        self.history_container.set_child(self.history_view)
-
-        self.environments_view = EnvironmentsView(self.repository, secrets=self.secrets)
-        self.environments_view.connect('environments-changed', lambda *_: self._refresh_env_dropdown())
-        self.environments_view.connect('toast', lambda _v, msg: self.show_toast(msg))
-        self.environments_container.set_child(self.environments_view)
+        self.collections_view = None
+        self.history_view = None
+        self.environments_view = None
 
         self.env_dropdown.connect('notify::selected', self._on_env_dropdown_selected)
         self._refresh_env_dropdown()
@@ -109,6 +95,33 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.sidebar_list.connect('row-selected', self._on_sidebar_row_selected)
         self.sidebar_list.select_row(self.row_requests)
         self.connect('close-request', self._on_close_request)
+
+    def _ensure_collections_view(self):
+        if self.collections_view is None:
+            self.collections_view = CollectionsView(self.repository)
+            self.collections_view.connect('open-request', self._on_open_saved_request)
+            self.collections_view.connect('toast', lambda _v, msg: self.show_toast(msg))
+            self.collections_container.set_child(self.collections_view)
+        return self.collections_view
+
+    def _ensure_history_view(self):
+        if self.history_view is None:
+            self.history_view = HistoryView(self.repository)
+            self.history_view.connect('open-history', self._on_open_history_entry)
+            self.history_view.connect('save-history-to-collection', self._on_save_history_to_collection)
+            self.history_view.connect('go-to-request', lambda *_: self.sidebar_list.select_row(self.row_requests))
+            self.history_view.connect('toast', lambda _v, msg: self.show_toast(msg))
+            self.history_view.connect('toast-undo', self._on_toast_undo)
+            self.history_container.set_child(self.history_view)
+        return self.history_view
+
+    def _ensure_environments_view(self):
+        if self.environments_view is None:
+            self.environments_view = EnvironmentsView(self.repository, secrets=self.secrets)
+            self.environments_view.connect('environments-changed', lambda *_: self._refresh_env_dropdown())
+            self.environments_view.connect('toast', lambda _v, msg: self.show_toast(msg))
+            self.environments_container.set_child(self.environments_view)
+        return self.environments_view
 
     def _setup_actions(self):
         toggle_action = Gio.SimpleAction.new('toggle-sidebar', None)
@@ -430,7 +443,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             self._broadcast_env_vars(
                 {} if active_env is None else resolve_environment_variables(active_env.variables, self.secrets)
             )
-            self.environments_view.refresh()
+            if self.environments_view is not None:
+                self.environments_view.refresh()
 
     def _on_close_request(self, _window):
         if self.settings is not None:
@@ -455,11 +469,11 @@ class ReqlabWindow(Adw.ApplicationWindow):
             self._update_header_subtitle()
             logger.debug('Switched view to: %s', page_name)
             if page_name == 'collections':
-                self.collections_view.refresh()
+                self._ensure_collections_view().refresh()
             elif page_name == 'history':
-                self.history_view.refresh()
+                self._ensure_history_view().refresh()
             elif page_name == 'environments':
-                self.environments_view.refresh()
+                self._ensure_environments_view().refresh()
             if self.split_view.get_collapsed():
                 self.split_view.set_show_sidebar(False)
 
@@ -562,7 +576,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
             size_bytes=response.size_bytes,
             auth_config=non_secret_auth,
         )
-        self.history_view.refresh()
+        self.repository.prune_history(keep=1000)
+        if self.history_view is not None:
+            self.history_view.refresh()
         return GLib.SOURCE_REMOVE
 
     def _apply_extractions(self, response: ResponseData, rules):
@@ -614,7 +630,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 error_message=err.message,
                 auth_config=non_secret_auth,
             )
-            self.history_view.refresh()
+            self.repository.prune_history(keep=1000)
+            if self.history_view is not None:
+                self.history_view.refresh()
         return GLib.SOURCE_REMOVE
 
     def _on_cancel_requested(self, page: Adw.TabPage):
@@ -673,7 +691,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             state['dirty'] = False
             self._refresh_tab_label(page)
             self._update_header_subtitle()
-            self.collections_view.refresh()
+            if self.collections_view is not None:
+                self.collections_view.refresh()
             self.show_toast(_('Updated "{name}".').format(name=current.name))
             return
 
@@ -738,7 +757,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 self._tab_state[page]['dirty'] = False
                 self._refresh_tab_label(page)
                 self._update_header_subtitle()
-            self.collections_view.refresh()
+            if self.collections_view is not None:
+                self.collections_view.refresh()
             self.show_toast(_('Saved "{name}".').format(name=name))
 
         dialog.connect('response', on_response)

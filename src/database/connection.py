@@ -26,7 +26,7 @@ import sqlite3
 
 logger = logging.getLogger('reqlab.database')
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 MIGRATIONS: dict[int, list[str]] = {
     1: [
@@ -91,6 +91,11 @@ MIGRATIONS: dict[int, list[str]] = {
         "CREATE INDEX IF NOT EXISTS idx_requests_collection ON requests(collection_id);",
         "CREATE INDEX IF NOT EXISTS idx_history_executed_at ON history(executed_at DESC);",
     ],
+    2: [
+        "CREATE INDEX IF NOT EXISTS idx_history_id_desc ON history(id DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_history_method_status ON history(method, status_code, id DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_requests_collection_name ON requests(collection_id, name COLLATE NOCASE);",
+    ],
 }
 
 
@@ -113,6 +118,11 @@ def connect_database(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path_str, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON;')
+    if path_str != ':memory:':
+        conn.execute('PRAGMA journal_mode = WAL;')
+    conn.execute('PRAGMA synchronous = NORMAL;')
+    conn.execute('PRAGMA cache_size = -16000;')
+    conn.execute('PRAGMA temp_store = MEMORY;')
     apply_migrations(conn)
     return conn
 
