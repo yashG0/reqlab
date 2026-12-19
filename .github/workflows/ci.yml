@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build and validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build appstream desktop-file-utils libglib2.0-bin gettext
+
+      - name: Install Python dependencies
+        run: pip install httpx
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Check Python syntax
+        run: python3 -m compileall -q src tests
+
+      - name: Build and validate with Meson
+        run: |
+          meson setup build
+          meson compile -C build
+          meson test -C build --print-errorlogs

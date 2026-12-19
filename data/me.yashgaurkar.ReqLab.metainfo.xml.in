@@ -29,9 +29,18 @@
   </branding>
 
   <releases>
-    <release version="0.1.0" date="2026-12-19">
+    <release version="1.0.0" date="2026-12-19">
       <description translate="no">
-        <p>Initial application foundation with native GTK4 and Libadwaita shell.</p>
+        <p>First stable release of ReqLab.</p>
+        <ul>
+          <li>Native GTK4 and Libadwaita interface with system, light, and dark themes.</li>
+          <li>HTTP request builder supporting GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS.</li>
+          <li>Asynchronous execution via httpx with timeouts and cancellation.</li>
+          <li>Response inspection with JSON formatting, raw view, headers, copy, and save.</li>
+          <li>SQLite persistence for collections, folders, saved requests, and request history.</li>
+          <li>Environments with {{variable}} substitution and Secret Service credential storage.</li>
+          <li>cURL import/export, ReqLab/Postman collection import/export, form/multipart bodies, and assertions.</li>
+        </ul>
       </description>
     </release>
   </releases>

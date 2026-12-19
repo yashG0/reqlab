@@ -113,6 +113,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
         save_action.connect('activate', lambda *_: self.request_view.request_save())
         self.add_action(save_action)
 
+        send_action = Gio.SimpleAction.new('send-request', None)
+        send_action.connect('activate', lambda *_: self.request_view._on_send_clicked())
+        self.add_action(send_action)
+
         import_curl_action = Gio.SimpleAction.new('import-curl', None)
         import_curl_action.connect('activate', self._on_import_curl_action)
         self.add_action(import_curl_action)
@@ -125,6 +129,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if app is not None:
             app.set_accels_for_action('win.toggle-sidebar', ['F9'])
             app.set_accels_for_action('win.save-request', ['<control>s'])
+            app.set_accels_for_action('win.send-request', ['<control>Return'])
 
     def _restore_window_state(self):
         if self.settings is None:

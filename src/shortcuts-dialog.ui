@@ -6,6 +6,12 @@
         <property name="title" translatable="yes">Shortcuts</property>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Send Request</property>
+            <property name="action-name">win.send-request</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Save Request</property>
             <property name="action-name">win.save-request</property>
           </object>

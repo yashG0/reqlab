@@ -94,6 +94,7 @@ class RequestView(Gtk.Box):
         self.url_entry = Gtk.Entry()
         self.url_entry.set_hexpand(True)
         self.url_entry.set_placeholder_text('https://api.example.com/users')
+        self.url_entry.set_tooltip_text(_('Request URL'))
         self.url_entry.set_input_purpose(Gtk.InputPurpose.URL)
         self.url_entry.connect('changed', lambda *_: self._on_input_changed())
         self.url_entry.connect('activate', lambda *_: self._on_send_clicked())
@@ -101,7 +102,7 @@ class RequestView(Gtk.Box):
 
         self.send_button = Gtk.Button()
         self.send_button.add_css_class('suggested-action')
-        self.send_button.set_tooltip_text(_('Send request'))
+        self.send_button.set_tooltip_text(_('Send request (Ctrl+Enter)'))
         self._send_spinner = Gtk.Spinner()
         self._send_label = Gtk.Label(label=_('Send'))
         btn_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
