@@ -1,5 +1,7 @@
 # Build directories
 build/
+build-appimage/
+dist/
 builddir/
 _build/
 .flatpak-builder/

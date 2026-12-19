@@ -63,6 +63,16 @@ meson test -C build --print-errorlogs
 | `Ctrl+,` | Open Preferences |
 | `Ctrl+Q` | Quit |
 
+## AppImage
+
+Build an AppImage (requires `appimagetool` in `PATH`):
+
+```bash
+./packaging/build-appimage.sh
+```
+
+The resulting AppImage is written to `dist/ReqLab-<arch>.AppImage`.
+
 ## Flatpak
 
 A manifest is included at [me.yashgaurkar.ReqLab.json](me.yashgaurkar.ReqLab.json):
