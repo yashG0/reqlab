@@ -17,6 +17,11 @@ meson setup "${BUILD_DIR}/meson" "${ROOT_DIR}" --prefix=/usr
 meson compile -C "${BUILD_DIR}/meson"
 DESTDIR="${APPDIR}" meson install -C "${BUILD_DIR}/meson"
 
+echo "==> Compiling GSettings schemas inside AppDir"
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+  glib-compile-schemas "${APPDIR}/usr/share/glib-2.0/schemas"
+fi
+
 echo "==> Copying desktop entry and icon to AppDir root"
 DESKTOP_SRC="${APPDIR}/usr/share/applications/me.yashgaurkar.ReqLab.desktop"
 ICON_SRC="${APPDIR}/usr/share/icons/hicolor/scalable/apps/me.yashgaurkar.ReqLab.svg"
@@ -45,5 +50,5 @@ if ! command -v appimagetool >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
-appimagetool "${APPDIR}" "${OUT_DIR}/ReqLab-${ARCH}.AppImage"
+ARCH="${ARCH}" appimagetool "${APPDIR}" "${OUT_DIR}/ReqLab-${ARCH}.AppImage"
 echo "==> Created ${OUT_DIR}/ReqLab-${ARCH}.AppImage"
