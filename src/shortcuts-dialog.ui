@@ -18,6 +18,12 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Save Request As</property>
+            <property name="action-name">win.save-request-as</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Toggle Sidebar</property>
             <property name="action-name">win.toggle-sidebar</property>
           </object>

@@ -69,6 +69,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.secrets = SecretService()
         self._active_cancel_token: CancellationToken | None = None
         self._active_request_id = 0
+        self._current_saved_request: SavedRequest | None = None
         self._env_options: list[tuple[int | None, str]] = []
         self._updating_env_dropdown = False
 
@@ -113,6 +114,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
         save_action.connect('activate', lambda *_: self.request_view.request_save())
         self.add_action(save_action)
 
+        save_as_action = Gio.SimpleAction.new('save-request-as', None)
+        save_as_action.connect('activate', lambda *_: self._prompt_save_dialog(self.request_view.get_request_config()))
+        self.add_action(save_as_action)
+
         send_action = Gio.SimpleAction.new('send-request', None)
         send_action.connect('activate', lambda *_: self.request_view._on_send_clicked())
         self.add_action(send_action)
@@ -129,6 +134,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if app is not None:
             app.set_accels_for_action('win.toggle-sidebar', ['F9'])
             app.set_accels_for_action('win.save-request', ['<control>s'])
+            app.set_accels_for_action('win.save-request-as', ['<control><shift>s'])
             app.set_accels_for_action('win.send-request', ['<control>Return'])
 
     def _restore_window_state(self):
@@ -207,6 +213,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if page_name in PAGE_TITLES:
             self.content_stack.set_visible_child_name(page_name)
             self.header_title.set_title(PAGE_TITLES[page_name])
+            if page_name == 'requests' and self._current_saved_request is not None:
+                self.header_title.set_subtitle(self._current_saved_request.name)
+            else:
+                self.header_title.set_subtitle('')
             logger.debug('Switched view to: %s', page_name)
             if page_name == 'collections':
                 self.collections_view.refresh()
@@ -321,7 +331,47 @@ class ReqlabWindow(Adw.ApplicationWindow):
             return str(auth_with_secrets.get('_api_key', ''))
         return ''
 
+    def _build_safe_auth_for_save(self, name: str, existing_ref: str | None = None) -> dict:
+        auth_full = self.request_view.get_auth_config(include_secrets=True)
+        auth_safe = self.request_view.get_auth_config(include_secrets=False)
+        secret_value = self._extract_transient_secret(auth_full)
+        if secret_value:
+            ref_key = existing_ref or f'request:{uuid.uuid4().hex}'
+            if self.secrets.store_secret(ref_key, secret_value, label=f'ReqLab: {name}'):
+                auth_safe['secret_ref'] = ref_key
+            else:
+                self.show_toast(_('Secret Service unavailable — credential was not persisted.'))
+        elif existing_ref:
+            self.secrets.delete_secret(existing_ref)
+        return auth_safe
+
     def _on_save_requested(self, _view, config: RequestConfig):
+        if self._current_saved_request is not None and self._current_saved_request.id is not None:
+            current = self._current_saved_request
+            existing_ref = current.auth_config.get('secret_ref')
+            auth_safe = self._build_safe_auth_for_save(current.name, existing_ref=existing_ref)
+            updated = SavedRequest(
+                id=current.id,
+                collection_id=current.collection_id,
+                name=current.name,
+                method=config.method,
+                url=config.url,
+                params=config.params,
+                headers=config.headers,
+                body_mode=config.body_mode,
+                body=config.body,
+                auth_config=auth_safe,
+                created_at=current.created_at,
+            )
+            self._current_saved_request = self.repository.save_request(updated)
+            self.header_title.set_subtitle(self._current_saved_request.name)
+            self.collections_view.refresh()
+            self.show_toast(_('Updated "{name}".').format(name=current.name))
+            return
+
+        self._prompt_save_dialog(config)
+
+    def _prompt_save_dialog(self, config: RequestConfig):
         dialog = Adw.AlertDialog(heading=_('Save Request'))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
@@ -361,16 +411,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 else None
             )
 
-            auth_full = self.request_view.get_auth_config(include_secrets=True)
-            auth_safe = self.request_view.get_auth_config(include_secrets=False)
-            secret_value = self._extract_transient_secret(auth_full)
-            if secret_value:
-                ref_key = f'request:{uuid.uuid4().hex}'
-                if self.secrets.store_secret(ref_key, secret_value, label=f'ReqLab: {name}'):
-                    auth_safe['secret_ref'] = ref_key
-                else:
-                    self.show_toast(_('Secret Service unavailable — credential was not persisted.'))
-
+            auth_safe = self._build_safe_auth_for_save(name, existing_ref=None)
             saved = SavedRequest(
                 id=None,
                 collection_id=collection_id,
@@ -383,7 +424,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 body=config.body,
                 auth_config=auth_safe,
             )
-            self.repository.save_request(saved)
+            self._current_saved_request = self.repository.save_request(saved)
+            self.header_title.set_subtitle(self._current_saved_request.name)
             self.collections_view.refresh()
             self.show_toast(_('Saved "{name}".').format(name=name))
 
@@ -391,6 +433,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _on_open_saved_request(self, _view, saved: SavedRequest):
+        self._current_saved_request = saved
         self.request_view.load_request_config(saved.to_request_config())
         secret_value = None
         secret_ref = saved.auth_config.get('secret_ref')
@@ -398,9 +441,12 @@ class ReqlabWindow(Adw.ApplicationWindow):
             secret_value = self.secrets.get_secret(str(secret_ref))
         self.request_view.load_auth_config(saved.auth_config, secret_value=secret_value)
         self.sidebar_list.select_row(self.row_requests)
+        self.header_title.set_subtitle(saved.name)
         self.show_toast(_('Opened "{name}".').format(name=saved.name))
 
     def _on_open_history_entry(self, _view, entry: HistoryEntry):
+        self._current_saved_request = None
+        self.header_title.set_subtitle('')
         self.request_view.load_request_config(entry.to_request_config())
         self.request_view.load_auth_config(entry.auth_config, secret_value=None)
         self.sidebar_list.select_row(self.row_requests)
@@ -440,6 +486,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             except ValueError as exc:
                 self.show_toast(_('Import failed: {err}').format(err=exc))
                 return
+            self._current_saved_request = None
+            self.header_title.set_subtitle('')
             self.request_view.load_request_config(config)
             self.sidebar_list.select_row(self.row_requests)
             self.show_toast(_('Imported {method} request from cURL.').format(method=config.method))
