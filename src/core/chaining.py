@@ -35,6 +35,7 @@ class ExtractionRule:
     source: str
     field_name: str
     variable_name: str
+    is_secret: bool = False
 
 
 @dataclass

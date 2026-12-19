@@ -66,7 +66,7 @@ class RequestView(Gtk.Box):
         self._loading = True
         self._environment_variables: dict[str, str] = {}
         self._assertion_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.DropDown, Gtk.Entry]] = []
-        self._extraction_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.Entry]] = []
+        self._extraction_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.Entry, Gtk.ToggleButton]] = []
 
         self._build_error_banner()
         self._build_request_bar()
@@ -582,11 +582,26 @@ class RequestView(Gtk.Box):
             var_entry.set_text(rule.variable_name)
         row_box.append(var_entry)
 
+        secret_toggle = Gtk.ToggleButton()
+        secret_toggle.set_icon_name('changes-allow-symbolic')
+        secret_toggle.add_css_class('flat')
+        secret_toggle.set_tooltip_text(_('Save extracted value as Secret in system keyring'))
+        secret_toggle.update_property([Gtk.AccessibleProperty.LABEL], [_('Save extracted value as Secret')])
+        if rule and rule.is_secret:
+            secret_toggle.set_active(True)
+            secret_toggle.set_icon_name('changes-prevent-symbolic')
+
+        def on_secret_toggled(btn: Gtk.ToggleButton):
+            btn.set_icon_name('changes-prevent-symbolic' if btn.get_active() else 'changes-allow-symbolic')
+
+        secret_toggle.connect('toggled', on_secret_toggled)
+        row_box.append(secret_toggle)
+
         list_row = Gtk.ListBoxRow()
         list_row.set_activatable(False)
         list_row.set_child(row_box)
 
-        record = (list_row, source_dd, field_entry, var_entry)
+        record = (list_row, source_dd, field_entry, var_entry, secret_toggle)
 
         remove_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
         remove_btn.add_css_class('flat')
@@ -605,12 +620,19 @@ class RequestView(Gtk.Box):
     def get_extraction_rules(self) -> list[ExtractionRule]:
         """Return all configured variable extraction rules."""
         rules: list[ExtractionRule] = []
-        for _row, source_dd, field_entry, var_entry in self._extraction_rows:
+        for _row, source_dd, field_entry, var_entry, secret_toggle in self._extraction_rows:
             source = EXTRACTION_SOURCES[source_dd.get_selected()]
             field_name = field_entry.get_text().strip()
             var_name = var_entry.get_text().strip()
             if field_name and var_name:
-                rules.append(ExtractionRule(source=source, field_name=field_name, variable_name=var_name))
+                rules.append(
+                    ExtractionRule(
+                        source=source,
+                        field_name=field_name,
+                        variable_name=var_name,
+                        is_secret=secret_toggle.get_active(),
+                    )
+                )
         return rules
 
     def _update_auth_ui(self):

@@ -34,7 +34,12 @@ from .database.repository import ReqLabRepository
 from .services.export_service import export_request_to_curl, parse_curl
 from .services.secret_service import SecretService
 from .views.collections_view import CollectionsView
-from .views.environments_view import EnvironmentsView, resolve_environment_variables
+from .views.environments_view import (
+    EnvironmentsView,
+    SECRET_PREFIX,
+    is_secret_marker,
+    resolve_environment_variables,
+)
 from .views.history_view import HistoryView
 from .views.request_view import RequestView
 
@@ -698,14 +703,42 @@ class ReqlabWindow(Adw.ApplicationWindow):
         results = extract_variables(response, rules)
         updated_vars = dict(active_env.variables)
         extracted_count = 0
+        secret_failures = 0
         for res in results:
-            if res.found:
-                updated_vars[res.rule.variable_name] = res.value
-                extracted_count += 1
+            if not res.found:
+                continue
+            var_name = res.rule.variable_name.strip()
+            existing = updated_vars.get(var_name, '')
+            store_as_secret = res.rule.is_secret or is_secret_marker(existing)
+            if store_as_secret:
+                ref = (
+                    existing[len(SECRET_PREFIX):]
+                    if is_secret_marker(existing)
+                    else f'env:{active_env.id}:{uuid.uuid4().hex}'
+                )
+                if not self.secrets.store_secret(
+                    ref,
+                    res.value,
+                    label=f'ReqLab env {active_env.name}: {var_name}',
+                ):
+                    secret_failures += 1
+                    continue
+                updated_vars[var_name] = f'{SECRET_PREFIX}{ref}'
+            else:
+                updated_vars[var_name] = res.value
+            extracted_count += 1
         if extracted_count > 0:
             self.repository.update_environment(active_env.id, active_env.name, updated_vars)
-            self._broadcast_env_vars(updated_vars)
-            self.environments_view.refresh()
+            self._broadcast_env_vars(resolve_environment_variables(updated_vars, self.secrets))
+            if self.environments_view is not None:
+                self.environments_view.refresh()
+        if secret_failures > 0:
+            self.show_toast(
+                _('Secret Service unavailable — {count} secret variable(s) were not saved.').format(
+                    count=secret_failures
+                )
+            )
+        elif extracted_count > 0:
             self.show_toast(
                 _('Extracted {count} variable(s) into "{env}".').format(
                     count=extracted_count,

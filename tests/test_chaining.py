@@ -67,6 +67,18 @@ class TestChaining(unittest.TestCase):
         self.assertFalse(results[0].found)
         self.assertIn('not valid JSON', results[0].message)
 
+    def test_secret_flag_preserved_and_defaults_false(self):
+        resp = _make_json_response({'token': 'shh-secret', 'user': 'yash'})
+        rules = [
+            ExtractionRule('json_path', 'token', 'auth_token', is_secret=True),
+            ExtractionRule('json_path', 'user', 'username'),
+        ]
+        results = extract_variables(resp, rules)
+        self.assertTrue(results[0].found)
+        self.assertTrue(results[0].rule.is_secret)
+        self.assertTrue(results[1].found)
+        self.assertFalse(results[1].rule.is_secret)
+
 
 if __name__ == '__main__':
     unittest.main()
