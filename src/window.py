@@ -58,6 +58,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.request_view = RequestView()
         self.request_view.connect('send-requested', self._on_send_requested)
         self.request_view.connect('cancel-requested', self._on_cancel_requested)
+        self.request_view.connect('toast', lambda _v, msg: self.show_toast(msg))
         self.request_container.set_child(self.request_view)
 
         self._setup_actions()
@@ -132,6 +133,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
         self.request_view.clear_error()
         self.request_view.set_sending(True)
+        self.request_view.show_loading_response()
         logger.info('Sending request #%d: %s %s', request_id, config.method, config.url)
 
         def on_success(response: ResponseData):
@@ -152,12 +154,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
             return GLib.SOURCE_REMOVE
         self._active_cancel_token = None
         self.request_view.set_sending(False)
-        self.request_view.show_response_summary(
-            response.status_code,
-            response.reason_phrase,
-            response.elapsed_ms,
-            response.size_bytes,
-        )
+        self.request_view.show_response(response)
         return GLib.SOURCE_REMOVE
 
     def _handle_request_error(self, request_id: int, err: RequestError):
@@ -165,6 +162,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
             return GLib.SOURCE_REMOVE
         self._active_cancel_token = None
         self.request_view.set_sending(False)
+        self.request_view.show_empty_response()
         if err.error_type == 'cancelled':
             self.show_toast(_('Request cancelled.'))
         else:

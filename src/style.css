@@ -40,3 +40,29 @@
   font-family: monospace;
   font-size: 0.9em;
 }
+
+.status-badge {
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.status-ok {
+  color: @green_4;
+  background-color: alpha(@green_4, 0.14);
+}
+
+.status-redirect {
+  color: @blue_4;
+  background-color: alpha(@blue_4, 0.14);
+}
+
+.status-client-err {
+  color: @orange_4;
+  background-color: alpha(@orange_4, 0.14);
+}
+
+.status-server-err {
+  color: @red_4;
+  background-color: alpha(@red_4, 0.14);
+}

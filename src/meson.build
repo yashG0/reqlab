@@ -38,6 +38,7 @@ reqlab_core_sources = [
   'core/__init__.py',
   'core/http_client.py',
   'core/request_builder.py',
+  'core/response_parser.py',
 ]
 
 install_data(reqlab_core_sources, install_dir: moduledir / 'core')
@@ -46,6 +47,7 @@ reqlab_views_sources = [
   'views/__init__.py',
   'views/key_value_editor.py',
   'views/request_view.py',
+  'views/response_view.py',
 ]
 
 install_data(reqlab_views_sources, install_dir: moduledir / 'views')

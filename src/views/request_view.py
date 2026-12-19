@@ -25,6 +25,7 @@ from gettext import gettext as _
 
 from gi.repository import Adw, GObject, Gtk
 
+from ..core.http_client import ResponseData
 from ..core.request_builder import (
     BODY_MODES,
     HTTP_METHODS,
@@ -34,6 +35,7 @@ from ..core.request_builder import (
     validate_request,
 )
 from .key_value_editor import KeyValueEditor
+from .response_view import ResponseView
 
 logger = logging.getLogger('reqlab.request_view')
 
@@ -47,6 +49,7 @@ class RequestView(Gtk.Box):
     __gsignals__ = {
         'send-requested': (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         'cancel-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
+        'toast': (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
     def __init__(self):
@@ -173,14 +176,10 @@ class RequestView(Gtk.Box):
 
         paned.set_start_child(request_box)
 
-        # Response placeholder section (upgraded to full viewer in Phase 4)
-        self.response_placeholder = Adw.StatusPage()
-        self.response_placeholder.set_icon_name('network-transmit-receive-symbolic')
-        self.response_placeholder.set_title(_('Ready to Send'))
-        self.response_placeholder.set_description(
-            _('Configure your request above and click Send.')
-        )
-        paned.set_end_child(self.response_placeholder)
+        # Response viewer section
+        self.response_view = ResponseView()
+        self.response_view.connect('toast', lambda _v, msg: self.emit('toast', msg))
+        paned.set_end_child(self.response_view)
 
         self.append(paned)
 
@@ -355,12 +354,14 @@ class RequestView(Gtk.Box):
         """Hide the inline error banner."""
         self.error_banner.set_revealed(False)
 
-    def show_response_summary(self, status_code: int, reason: str, elapsed_ms: float, size_bytes: int):
-        """Display a concise response summary in the response area."""
-        status_text = f'{status_code} {reason}'.strip()
-        self.response_placeholder.set_title(status_text)
-        self.response_placeholder.set_description(
-            _('{time:.0f} ms  •  {size} bytes').format(time=elapsed_ms, size=size_bytes)
-        )
-        icon = 'emblem-ok-symbolic' if 200 <= status_code < 400 else 'dialog-warning-symbolic'
-        self.response_placeholder.set_icon_name(icon)
+    def show_response(self, response: ResponseData):
+        """Display a full HTTP response in the response viewer."""
+        self.response_view.show_response(response)
+
+    def show_loading_response(self):
+        """Switch the response viewer into the loading state."""
+        self.response_view.show_loading()
+
+    def show_empty_response(self):
+        """Reset the response viewer to its empty state."""
+        self.response_view.show_empty()
