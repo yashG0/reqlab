@@ -34,6 +34,7 @@ from ..core.request_builder import (
     format_json_body,
     validate_request,
 )
+from ..core.variables import API_KEY_LOCATIONS, AUTH_TYPES, substitute_variables
 from .key_value_editor import KeyValueEditor
 from .response_view import ResponseView
 
@@ -41,6 +42,8 @@ logger = logging.getLogger('reqlab.request_view')
 
 METHOD_CSS_CLASSES = tuple(f'method-{m.lower()}' for m in HTTP_METHODS)
 BODY_MODE_LABELS = (_('None'), _('JSON'), _('Raw'))
+AUTH_TYPE_LABELS = (_('None'), _('Bearer Token'), _('Basic Auth'), _('API Key'))
+API_KEY_LOC_LABELS = (_('Header'), _('Query Parameter'))
 
 
 class RequestView(Gtk.Box):
@@ -56,6 +59,7 @@ class RequestView(Gtk.Box):
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._is_sending = False
+        self._environment_variables: dict[str, str] = {}
 
         self._build_error_banner()
         self._build_request_bar()
@@ -63,6 +67,7 @@ class RequestView(Gtk.Box):
 
         self._update_method_style()
         self._update_body_mode_ui()
+        self._update_auth_ui()
         self._update_url_preview()
 
     def _build_error_banner(self):
@@ -169,6 +174,11 @@ class RequestView(Gtk.Box):
         body_page = self.config_stack.add_titled(body_page_widget, 'body', _('Body'))
         body_page.set_icon_name('text-x-generic-symbolic')
 
+        # Auth tab
+        auth_page_widget = self._build_auth_tab()
+        auth_page = self.config_stack.add_titled(auth_page_widget, 'auth', _('Auth'))
+        auth_page.set_icon_name('dialog-password-symbolic')
+
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.config_stack)
         switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
@@ -245,6 +255,145 @@ class RequestView(Gtk.Box):
 
         return box
 
+    def _build_auth_tab(self) -> Gtk.Widget:
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        type_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        type_label = Gtk.Label(label=_('Auth Type:'))
+        type_label.add_css_class('dim-label')
+        type_row.append(type_label)
+
+        self.auth_type_dropdown = Gtk.DropDown(model=Gtk.StringList.new(list(AUTH_TYPE_LABELS)))
+        self.auth_type_dropdown.set_selected(0)
+        self.auth_type_dropdown.connect('notify::selected', lambda *_: self._update_auth_ui())
+        type_row.append(self.auth_type_dropdown)
+        box.append(type_row)
+
+        self.auth_none_label = Gtk.Label(
+            label=_('No authentication will be added to this request.'),
+            xalign=0,
+        )
+        self.auth_none_label.add_css_class('dim-label')
+        box.append(self.auth_none_label)
+
+        # Bearer Token
+        self.auth_bearer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.auth_bearer_box.append(Gtk.Label(label=_('Bearer Token'), xalign=0))
+        self.bearer_token_entry = Gtk.PasswordEntry()
+        self.bearer_token_entry.set_show_peek_icon(True)
+        self.auth_bearer_box.append(self.bearer_token_entry)
+        box.append(self.auth_bearer_box)
+
+        # Basic Auth
+        self.auth_basic_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.basic_user_entry = Gtk.Entry(placeholder_text=_('Username'))
+        self.basic_pass_entry = Gtk.PasswordEntry()
+        self.basic_pass_entry.set_show_peek_icon(True)
+        self.auth_basic_box.append(Gtk.Label(label=_('Username'), xalign=0))
+        self.auth_basic_box.append(self.basic_user_entry)
+        self.auth_basic_box.append(Gtk.Label(label=_('Password'), xalign=0))
+        self.auth_basic_box.append(self.basic_pass_entry)
+        box.append(self.auth_basic_box)
+
+        # API Key
+        self.auth_apikey_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.api_key_name_entry = Gtk.Entry(placeholder_text='X-API-Key')
+        self.api_key_value_entry = Gtk.PasswordEntry()
+        self.api_key_value_entry.set_show_peek_icon(True)
+        self.api_key_loc_dropdown = Gtk.DropDown(model=Gtk.StringList.new(list(API_KEY_LOC_LABELS)))
+        self.api_key_loc_dropdown.set_selected(0)
+        self.auth_apikey_box.append(Gtk.Label(label=_('Key Name'), xalign=0))
+        self.auth_apikey_box.append(self.api_key_name_entry)
+        self.auth_apikey_box.append(Gtk.Label(label=_('Key Value'), xalign=0))
+        self.auth_apikey_box.append(self.api_key_value_entry)
+        self.auth_apikey_box.append(Gtk.Label(label=_('Add To'), xalign=0))
+        self.auth_apikey_box.append(self.api_key_loc_dropdown)
+        box.append(self.auth_apikey_box)
+
+        hint = Gtk.Label(
+            label=_('Secrets are stored in the system Secret Service when saved, never plaintext SQLite.'),
+            xalign=0,
+            wrap=True,
+        )
+        hint.add_css_class('dim-label')
+        hint.add_css_class('caption')
+        box.append(hint)
+
+        scrolled.set_child(box)
+        return scrolled
+
+    def _update_auth_ui(self):
+        auth_type = self.get_auth_type()
+        self.auth_none_label.set_visible(auth_type == 'none')
+        self.auth_bearer_box.set_visible(auth_type == 'bearer')
+        self.auth_basic_box.set_visible(auth_type == 'basic')
+        self.auth_apikey_box.set_visible(auth_type == 'api_key')
+
+    def get_auth_type(self) -> str:
+        idx = self.auth_type_dropdown.get_selected()
+        return AUTH_TYPES[idx] if 0 <= idx < len(AUTH_TYPES) else 'none'
+
+    def get_auth_config(self, include_secrets: bool = True) -> dict:
+        """Return auth configuration dict.
+
+        When include_secrets=False, only non-secret fields are returned (safe for SQLite).
+        """
+        auth_type = self.get_auth_type()
+        cfg: dict = {'type': auth_type}
+        if auth_type == 'bearer':
+            if include_secrets:
+                cfg['_token'] = self.bearer_token_entry.get_text()
+        elif auth_type == 'basic':
+            cfg['username'] = self.basic_user_entry.get_text()
+            if include_secrets:
+                cfg['_password'] = self.basic_pass_entry.get_text()
+        elif auth_type == 'api_key':
+            loc_idx = self.api_key_loc_dropdown.get_selected()
+            cfg['key_name'] = self.api_key_name_entry.get_text().strip()
+            cfg['location'] = API_KEY_LOCATIONS[loc_idx] if 0 <= loc_idx < len(API_KEY_LOCATIONS) else 'header'
+            if include_secrets:
+                cfg['_api_key'] = self.api_key_value_entry.get_text()
+        return cfg
+
+    def load_auth_config(self, auth_config: dict, secret_value: str | None = None):
+        auth_type = auth_config.get('type', 'none')
+        if auth_type in AUTH_TYPES:
+            self.auth_type_dropdown.set_selected(AUTH_TYPES.index(auth_type))
+        else:
+            self.auth_type_dropdown.set_selected(0)
+
+        self.bearer_token_entry.set_text('')
+        self.basic_user_entry.set_text(str(auth_config.get('username', '')))
+        self.basic_pass_entry.set_text('')
+        self.api_key_name_entry.set_text(str(auth_config.get('key_name', '')))
+        self.api_key_value_entry.set_text('')
+        loc = auth_config.get('location', 'header')
+        self.api_key_loc_dropdown.set_selected(
+            API_KEY_LOCATIONS.index(loc) if loc in API_KEY_LOCATIONS else 0
+        )
+
+        if secret_value:
+            if auth_type == 'bearer':
+                self.bearer_token_entry.set_text(secret_value)
+            elif auth_type == 'basic':
+                self.basic_pass_entry.set_text(secret_value)
+            elif auth_type == 'api_key':
+                self.api_key_value_entry.set_text(secret_value)
+
+        self._update_auth_ui()
+
+    def set_environment_variables(self, variables: dict[str, str]):
+        """Update active environment variables used for live URL preview."""
+        self._environment_variables = dict(variables)
+        self._update_url_preview()
+
     def _get_selected_method(self) -> str:
         idx = self.method_dropdown.get_selected()
         if 0 <= idx < len(HTTP_METHODS):
@@ -277,10 +426,11 @@ class RequestView(Gtk.Box):
         self.clear_error()
 
     def _update_url_preview(self):
-        resolved = build_url_with_params(
+        raw_url = build_url_with_params(
             self.url_entry.get_text(),
             self.params_editor.get_entries(),
         )
+        resolved = substitute_variables(raw_url, self._environment_variables)
         if resolved:
             self.url_preview_label.set_text(f'{_("Resolved URL:")} {resolved}')
             self.url_preview_label.set_visible(True)

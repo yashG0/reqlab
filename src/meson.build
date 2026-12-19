@@ -39,6 +39,7 @@ reqlab_core_sources = [
   'core/http_client.py',
   'core/request_builder.py',
   'core/response_parser.py',
+  'core/variables.py',
 ]
 
 install_data(reqlab_core_sources, install_dir: moduledir / 'core')
@@ -52,9 +53,17 @@ reqlab_database_sources = [
 
 install_data(reqlab_database_sources, install_dir: moduledir / 'database')
 
+reqlab_services_sources = [
+  'services/__init__.py',
+  'services/secret_service.py',
+]
+
+install_data(reqlab_services_sources, install_dir: moduledir / 'services')
+
 reqlab_views_sources = [
   'views/__init__.py',
   'views/collections_view.py',
+  'views/environments_view.py',
   'views/history_view.py',
   'views/key_value_editor.py',
   'views/request_view.py',

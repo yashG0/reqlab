@@ -28,7 +28,7 @@ from typing import Any
 
 from ..core.request_builder import KeyValueEntry, RequestConfig
 from .connection import connect_database, get_default_db_path
-from .models import Collection, HistoryEntry, SavedRequest
+from .models import Collection, Environment, HistoryEntry, SavedRequest
 
 
 def _utc_now() -> str:
@@ -372,3 +372,82 @@ class ReqLabRepository:
     def clear_history(self) -> None:
         with self._lock, self._conn:
             self._conn.execute('DELETE FROM history')
+
+    # --- Environments ---
+
+    def _row_to_environment(self, row: sqlite3.Row) -> Environment:
+        raw_vars = _deserialize_dict(row['variables_json'])
+        return Environment(
+            id=row['id'],
+            name=row['name'],
+            variables={str(k): str(v) for k, v in raw_vars.items()},
+            is_active=bool(row['is_active']),
+            created_at=row['created_at'],
+            updated_at=row['updated_at'],
+        )
+
+    def create_environment(self, name: str, variables: dict[str, str] | None = None) -> Environment:
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError('Environment name cannot be empty.')
+        now = _utc_now()
+        vars_dict = {str(k).strip(): str(v) for k, v in (variables or {}).items() if str(k).strip()}
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                """
+                INSERT INTO environments (name, variables_json, is_active, created_at, updated_at)
+                VALUES (?, ?, 0, ?, ?)
+                """,
+                (cleaned, _serialize_dict(vars_dict), now, now),
+            )
+            env_id = int(cursor.lastrowid)
+        return Environment(
+            id=env_id,
+            name=cleaned,
+            variables=vars_dict,
+            is_active=False,
+            created_at=now,
+            updated_at=now,
+        )
+
+    def list_environments(self) -> list[Environment]:
+        with self._lock:
+            rows = self._conn.execute(
+                'SELECT * FROM environments ORDER BY name COLLATE NOCASE'
+            ).fetchall()
+        return [self._row_to_environment(row) for row in rows]
+
+    def update_environment(self, env_id: int, name: str, variables: dict[str, str]) -> None:
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError('Environment name cannot be empty.')
+        vars_dict = {str(k).strip(): str(v) for k, v in variables.items() if str(k).strip()}
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE environments
+                SET name = ?, variables_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (cleaned, _serialize_dict(vars_dict), _utc_now(), env_id),
+            )
+
+    def delete_environment(self, env_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute('DELETE FROM environments WHERE id = ?', (env_id,))
+
+    def set_active_environment(self, env_id: int | None) -> None:
+        with self._lock, self._conn:
+            self._conn.execute('UPDATE environments SET is_active = 0')
+            if env_id is not None:
+                self._conn.execute(
+                    'UPDATE environments SET is_active = 1 WHERE id = ?',
+                    (env_id,),
+                )
+
+    def get_active_environment(self) -> Environment | None:
+        with self._lock:
+            row = self._conn.execute(
+                'SELECT * FROM environments WHERE is_active = 1 LIMIT 1'
+            ).fetchone()
+        return None if row is None else self._row_to_environment(row)

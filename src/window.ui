@@ -186,6 +186,11 @@
                         <property name="menu-model">primary_menu</property>
                       </object>
                     </child>
+                    <child type="end">
+                      <object class="GtkDropDown" id="env_dropdown">
+                        <property name="tooltip-text" translatable="yes">Active Environment</property>
+                      </object>
+                    </child>
                   </object>
                 </child>
 
@@ -226,11 +231,7 @@
                           <object class="GtkStackPage">
                             <property name="name">environments</property>
                             <property name="child">
-                              <object class="AdwStatusPage">
-                                <property name="icon-name">preferences-system-network-symbolic</property>
-                                <property name="title" translatable="yes">Environments</property>
-                                <property name="description" translatable="yes">Manage variables across development, staging, and production.</property>
-                              </object>
+                              <object class="AdwBin" id="environments_container"/>
                             </property>
                           </object>
                         </child>

@@ -105,6 +105,26 @@ class TestDatabaseRepository(unittest.TestCase):
         self.repo.clear_history()
         self.assertEqual(self.repo.list_history(), [])
 
+    def test_environments_crud_and_active_flag(self):
+        dev = self.repo.create_environment('Development', {'base_url': 'http://localhost:8000'})
+        staging = self.repo.create_environment('Staging', {'base_url': 'https://staging.example.com'})
+        self.assertIsNone(self.repo.get_active_environment())
+
+        self.repo.set_active_environment(dev.id)
+        self.assertEqual(self.repo.get_active_environment().name, 'Development')
+
+        self.repo.set_active_environment(staging.id)
+        self.assertEqual(self.repo.get_active_environment().name, 'Staging')
+
+        self.repo.update_environment(staging.id, 'Staging EU', {'base_url': 'https://eu.staging.example.com'})
+        updated = self.repo.get_active_environment()
+        self.assertEqual(updated.name, 'Staging EU')
+        self.assertEqual(updated.variables['base_url'], 'https://eu.staging.example.com')
+
+        self.repo.delete_environment(staging.id)
+        self.assertIsNone(self.repo.get_active_environment())
+        self.assertEqual(len(self.repo.list_environments()), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

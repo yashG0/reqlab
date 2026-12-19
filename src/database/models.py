@@ -26,6 +26,18 @@ from ..core.request_builder import KeyValueEntry, RequestConfig
 
 
 @dataclass
+class Environment:
+    """A named environment with non-secret key-value variables."""
+
+    id: int
+    name: str
+    variables: dict[str, str] = field(default_factory=dict)
+    is_active: bool = False
+    created_at: str = ''
+    updated_at: str = ''
+
+
+@dataclass
 class Collection:
     """A collection or nested folder for organizing saved requests."""
 

@@ -19,14 +19,18 @@
 
 import logging
 from gettext import gettext as _
+import uuid
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from .core.http_client import CancellationToken, HttpClient, RequestError, ResponseData
 from .core.request_builder import RequestConfig
+from .core.variables import apply_auth_to_config, resolve_request_config
 from .database.models import HistoryEntry, SavedRequest
 from .database.repository import ReqLabRepository
+from .services.secret_service import SecretService
 from .views.collections_view import CollectionsView
+from .views.environments_view import EnvironmentsView
 from .views.history_view import HistoryView
 from .views.request_view import RequestView
 
@@ -48,10 +52,12 @@ class ReqlabWindow(Adw.ApplicationWindow):
     sidebar_list = Gtk.Template.Child()
     row_requests = Gtk.Template.Child()
     header_title = Gtk.Template.Child()
+    env_dropdown = Gtk.Template.Child()
     content_stack = Gtk.Template.Child()
     request_container = Gtk.Template.Child()
     collections_container = Gtk.Template.Child()
     history_container = Gtk.Template.Child()
+    environments_container = Gtk.Template.Child()
     toast_overlay = Gtk.Template.Child()
 
     def __init__(self, settings=None, **kwargs):
@@ -59,9 +65,11 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.settings = settings
         self.http_client = HttpClient()
         self.repository = ReqLabRepository()
+        self.secrets = SecretService()
         self._active_cancel_token: CancellationToken | None = None
         self._active_request_id = 0
-        self._active_request_config: RequestConfig | None = None
+        self._env_options: list[tuple[int | None, str]] = []
+        self._updating_env_dropdown = False
 
         self.request_view = RequestView()
         self.request_view.connect('send-requested', self._on_send_requested)
@@ -79,6 +87,14 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.history_view.connect('open-history', self._on_open_history_entry)
         self.history_view.connect('toast', lambda _v, msg: self.show_toast(msg))
         self.history_container.set_child(self.history_view)
+
+        self.environments_view = EnvironmentsView(self.repository)
+        self.environments_view.connect('environments-changed', lambda *_: self._refresh_env_dropdown())
+        self.environments_view.connect('toast', lambda _v, msg: self.show_toast(msg))
+        self.environments_container.set_child(self.environments_view)
+
+        self.env_dropdown.connect('notify::selected', self._on_env_dropdown_selected)
+        self._refresh_env_dropdown()
 
         self._setup_actions()
         self._restore_window_state()
@@ -124,6 +140,40 @@ class ReqlabWindow(Adw.ApplicationWindow):
         )
         self.split_view.set_show_sidebar(self.settings.get_boolean('sidebar-visible'))
 
+    def _refresh_env_dropdown(self):
+        self._updating_env_dropdown = True
+        try:
+            envs = self.repository.list_environments()
+            self._env_options = [(None, _('No Environment'))]
+            active_idx = 0
+            active_vars: dict[str, str] = {}
+            for idx, env in enumerate(envs, start=1):
+                self._env_options.append((env.id, env.name))
+                if env.is_active:
+                    active_idx = idx
+                    active_vars = env.variables
+
+            self.env_dropdown.set_model(
+                Gtk.StringList.new([label for _, label in self._env_options])
+            )
+            self.env_dropdown.set_selected(active_idx)
+            self.request_view.set_environment_variables(active_vars)
+        finally:
+            self._updating_env_dropdown = False
+
+    def _on_env_dropdown_selected(self, dropdown: Gtk.DropDown, _pspec):
+        if self._updating_env_dropdown:
+            return
+        idx = dropdown.get_selected()
+        if 0 <= idx < len(self._env_options):
+            env_id = self._env_options[idx][0]
+            self.repository.set_active_environment(env_id)
+            active_env = self.repository.get_active_environment()
+            self.request_view.set_environment_variables(
+                {} if active_env is None else active_env.variables
+            )
+            self.environments_view.refresh()
+
     def _on_close_request(self, _window):
         if self.settings is not None:
             self.settings.set_boolean(
@@ -148,8 +198,24 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 self.collections_view.refresh()
             elif page_name == 'history':
                 self.history_view.refresh()
+            elif page_name == 'environments':
+                self.environments_view.refresh()
             if self.split_view.get_collapsed():
                 self.split_view.set_show_sidebar(False)
+
+    def _resolve_for_send(self, config: RequestConfig) -> tuple[RequestConfig, dict]:
+        active_env = self.repository.get_active_environment()
+        variables = {} if active_env is None else active_env.variables
+
+        resolved = resolve_request_config(config, variables)
+        auth_with_secrets = self.request_view.get_auth_config(include_secrets=True)
+        resolved = apply_auth_to_config(
+            resolved,
+            auth_with_secrets,
+            secret_lookup=self.secrets.get_secret,
+        )
+        non_secret_auth = self.request_view.get_auth_config(include_secrets=False)
+        return resolved, non_secret_auth
 
     def _on_send_requested(self, _view, config: RequestConfig):
         if self._active_cancel_token is not None:
@@ -157,29 +223,36 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
         self._active_request_id += 1
         request_id = self._active_request_id
-        self._active_request_config = config
         token = CancellationToken()
         self._active_cancel_token = token
+
+        send_config, non_secret_auth = self._resolve_for_send(config)
 
         self.request_view.clear_error()
         self.request_view.set_sending(True)
         self.request_view.show_loading_response()
-        logger.info('Sending request #%d: %s %s', request_id, config.method, config.url)
+        logger.info('Sending request #%d: %s %s', request_id, send_config.method, send_config.url)
 
         def on_success(response: ResponseData):
-            GLib.idle_add(self._handle_request_success, request_id, config, response)
+            GLib.idle_add(self._handle_request_success, request_id, config, non_secret_auth, response)
 
         def on_error(err: RequestError):
-            GLib.idle_add(self._handle_request_error, request_id, config, err)
+            GLib.idle_add(self._handle_request_error, request_id, config, non_secret_auth, err)
 
         self.http_client.send_in_background(
-            config,
+            send_config,
             on_success=on_success,
             on_error=on_error,
             cancel_token=token,
         )
 
-    def _handle_request_success(self, request_id: int, config: RequestConfig, response: ResponseData):
+    def _handle_request_success(
+        self,
+        request_id: int,
+        config: RequestConfig,
+        non_secret_auth: dict,
+        response: ResponseData,
+    ):
         if request_id != self._active_request_id:
             return GLib.SOURCE_REMOVE
         self._active_cancel_token = None
@@ -190,11 +263,18 @@ class ReqlabWindow(Adw.ApplicationWindow):
             status_code=response.status_code,
             elapsed_ms=response.elapsed_ms,
             size_bytes=response.size_bytes,
+            auth_config=non_secret_auth,
         )
         self.history_view.refresh()
         return GLib.SOURCE_REMOVE
 
-    def _handle_request_error(self, request_id: int, config: RequestConfig, err: RequestError):
+    def _handle_request_error(
+        self,
+        request_id: int,
+        config: RequestConfig,
+        non_secret_auth: dict,
+        err: RequestError,
+    ):
         if request_id != self._active_request_id:
             return GLib.SOURCE_REMOVE
         self._active_cancel_token = None
@@ -207,6 +287,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
             self.repository.record_history(
                 config,
                 error_message=err.message,
+                auth_config=non_secret_auth,
             )
             self.history_view.refresh()
         return GLib.SOURCE_REMOVE
@@ -215,6 +296,16 @@ class ReqlabWindow(Adw.ApplicationWindow):
         logger.info('Cancel requested')
         if self._active_cancel_token is not None:
             self._active_cancel_token.cancel()
+
+    def _extract_transient_secret(self, auth_with_secrets: dict) -> str:
+        auth_type = auth_with_secrets.get('type', 'none')
+        if auth_type == 'bearer':
+            return str(auth_with_secrets.get('_token', ''))
+        if auth_type == 'basic':
+            return str(auth_with_secrets.get('_password', ''))
+        if auth_type == 'api_key':
+            return str(auth_with_secrets.get('_api_key', ''))
+        return ''
 
     def _on_save_requested(self, _view, config: RequestConfig):
         dialog = Adw.AlertDialog(heading=_('Save Request'))
@@ -255,6 +346,17 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 if 0 <= selected_idx < len(collection_options)
                 else None
             )
+
+            auth_full = self.request_view.get_auth_config(include_secrets=True)
+            auth_safe = self.request_view.get_auth_config(include_secrets=False)
+            secret_value = self._extract_transient_secret(auth_full)
+            if secret_value:
+                ref_key = f'request:{uuid.uuid4().hex}'
+                if self.secrets.store_secret(ref_key, secret_value, label=f'ReqLab: {name}'):
+                    auth_safe['secret_ref'] = ref_key
+                else:
+                    self.show_toast(_('Secret Service unavailable — credential was not persisted.'))
+
             saved = SavedRequest(
                 id=None,
                 collection_id=collection_id,
@@ -265,6 +367,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 headers=config.headers,
                 body_mode=config.body_mode,
                 body=config.body,
+                auth_config=auth_safe,
             )
             self.repository.save_request(saved)
             self.collections_view.refresh()
@@ -275,11 +378,17 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
     def _on_open_saved_request(self, _view, saved: SavedRequest):
         self.request_view.load_request_config(saved.to_request_config())
+        secret_value = None
+        secret_ref = saved.auth_config.get('secret_ref')
+        if secret_ref:
+            secret_value = self.secrets.get_secret(str(secret_ref))
+        self.request_view.load_auth_config(saved.auth_config, secret_value=secret_value)
         self.sidebar_list.select_row(self.row_requests)
         self.show_toast(_('Opened "{name}".').format(name=saved.name))
 
     def _on_open_history_entry(self, _view, entry: HistoryEntry):
         self.request_view.load_request_config(entry.to_request_config())
+        self.request_view.load_auth_config(entry.auth_config, secret_value=None)
         self.sidebar_list.select_row(self.row_requests)
 
     def show_toast(self, message):
