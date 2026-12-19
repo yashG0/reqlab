@@ -36,6 +36,7 @@ install_data(reqlab_sources, install_dir: moduledir)
 
 reqlab_core_sources = [
   'core/__init__.py',
+  'core/http_client.py',
   'core/request_builder.py',
 ]
 

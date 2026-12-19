@@ -20,8 +20,9 @@
 import logging
 from gettext import gettext as _
 
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
+from .core.http_client import CancellationToken, HttpClient, RequestError, ResponseData
 from .core.request_builder import RequestConfig
 from .views.request_view import RequestView
 
@@ -50,6 +51,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
     def __init__(self, settings=None, **kwargs):
         super().__init__(**kwargs)
         self.settings = settings
+        self.http_client = HttpClient()
+        self._active_cancel_token: CancellationToken | None = None
+        self._active_request_id = 0
 
         self.request_view = RequestView()
         self.request_view.connect('send-requested', self._on_send_requested)
@@ -118,16 +122,59 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 self.split_view.set_show_sidebar(False)
 
     def _on_send_requested(self, _view, config: RequestConfig):
-        logger.info('Validated request: %s %s', config.method, config.url)
-        self.show_toast(
-            _('{method} request validated — HTTP execution arrives in Phase 3.').format(
-                method=config.method,
-            )
+        if self._active_cancel_token is not None:
+            self._active_cancel_token.cancel()
+
+        self._active_request_id += 1
+        request_id = self._active_request_id
+        token = CancellationToken()
+        self._active_cancel_token = token
+
+        self.request_view.clear_error()
+        self.request_view.set_sending(True)
+        logger.info('Sending request #%d: %s %s', request_id, config.method, config.url)
+
+        def on_success(response: ResponseData):
+            GLib.idle_add(self._handle_request_success, request_id, response)
+
+        def on_error(err: RequestError):
+            GLib.idle_add(self._handle_request_error, request_id, err)
+
+        self.http_client.send_in_background(
+            config,
+            on_success=on_success,
+            on_error=on_error,
+            cancel_token=token,
         )
+
+    def _handle_request_success(self, request_id: int, response: ResponseData):
+        if request_id != self._active_request_id:
+            return GLib.SOURCE_REMOVE
+        self._active_cancel_token = None
+        self.request_view.set_sending(False)
+        self.request_view.show_response_summary(
+            response.status_code,
+            response.reason_phrase,
+            response.elapsed_ms,
+            response.size_bytes,
+        )
+        return GLib.SOURCE_REMOVE
+
+    def _handle_request_error(self, request_id: int, err: RequestError):
+        if request_id != self._active_request_id:
+            return GLib.SOURCE_REMOVE
+        self._active_cancel_token = None
+        self.request_view.set_sending(False)
+        if err.error_type == 'cancelled':
+            self.show_toast(_('Request cancelled.'))
+        else:
+            self.request_view.show_error(err.message)
+        return GLib.SOURCE_REMOVE
 
     def _on_cancel_requested(self, _view):
         logger.info('Cancel requested')
-        self.request_view.set_sending(False)
+        if self._active_cancel_token is not None:
+            self._active_cancel_token.cancel()
 
     def show_toast(self, message):
         """Display a native Libadwaita toast notification."""

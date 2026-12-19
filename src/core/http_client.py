@@ -1,0 +1,286 @@
+# http_client.py
+#
+# Copyright 2026 Yash Gaurkar
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""UI-independent asynchronous HTTP execution engine built on httpx."""
+
+import asyncio
+from dataclasses import dataclass
+import logging
+import threading
+import time
+from typing import Any, Callable
+
+from .request_builder import RequestConfig, build_headers_dict, build_url_with_params
+
+logger = logging.getLogger('reqlab.http_client')
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover - exercised in environments without httpx
+    httpx = None  # type: ignore[assignment]
+
+DEFAULT_TIMEOUT_SECONDS = 30.0
+
+
+@dataclass
+class ResponseData:
+    """Captured HTTP response independent of GTK or httpx objects."""
+
+    status_code: int
+    reason_phrase: str
+    headers: list[tuple[str, str]]
+    body_bytes: bytes
+    body_text: str
+    content_type: str
+    elapsed_ms: float
+    size_bytes: int
+    url: str
+    http_version: str = ''
+
+
+class RequestError(Exception):
+    """Structured error raised when an HTTP request fails."""
+
+    def __init__(self, error_type: str, message: str, details: str = ''):
+        super().__init__(message)
+        self.error_type = error_type
+        self.message = message
+        self.details = details
+
+
+class CancellationToken:
+    """Thread-safe cancellation token for in-flight HTTP requests."""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._task: asyncio.Task[Any] | None = None
+        self._lock = threading.Lock()
+
+    def attach_task(self, loop: asyncio.AbstractEventLoop, task: asyncio.Task[Any]):
+        with self._lock:
+            self._loop = loop
+            self._task = task
+            if self._event.is_set():
+                loop.call_soon_threadsafe(task.cancel)
+
+    def cancel(self):
+        """Request cancellation of the attached async operation."""
+        with self._lock:
+            self._event.set()
+            if self._loop is not None and self._task is not None and not self._task.done():
+                self._loop.call_soon_threadsafe(self._task.cancel)
+
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+
+def prepare_request_kwargs(config: RequestConfig) -> dict[str, Any]:
+    """Translate a RequestConfig into keyword arguments for httpx.AsyncClient.request."""
+    url = build_url_with_params(config.url, config.params)
+    headers = build_headers_dict(config.headers)
+
+    content: bytes | None = None
+    if config.body_mode != 'none' and config.body:
+        content = config.body.encode('utf-8')
+        if config.body_mode == 'json':
+            has_content_type = any(k.lower() == 'content-type' for k in headers)
+            if not has_content_type:
+                headers['Content-Type'] = 'application/json'
+
+    return {
+        'method': config.method,
+        'url': url,
+        'headers': headers,
+        'content': content,
+    }
+
+
+def classify_connect_error(exc: Exception) -> RequestError:
+    """Classify connection errors into dns, tls, or generic connection errors."""
+    raw = str(exc)
+    lowered = raw.lower()
+
+    if any(token in lowered for token in ('ssl', 'tls', 'certificate', 'cert ')):
+        return RequestError(
+            error_type='tls',
+            message='TLS/SSL error: could not verify a secure connection.',
+            details=raw,
+        )
+    if any(
+        token in lowered
+        for token in (
+            'name or service not known',
+            'nodename nor servname',
+            'temporary failure in name resolution',
+            'getaddrinfo failed',
+            'gaierror',
+            'dns',
+        )
+    ):
+        return RequestError(
+            error_type='dns',
+            message='DNS lookup failed: could not resolve host.',
+            details=raw,
+        )
+    return RequestError(
+        error_type='connection',
+        message='Connection failed: could not reach server.',
+        details=raw,
+    )
+
+
+def _decode_body(body_bytes: bytes, encoding: str | None) -> str:
+    """Decode response bytes safely without raising UnicodeDecodeError."""
+    chosen = encoding or 'utf-8'
+    try:
+        return body_bytes.decode(chosen)
+    except (LookupError, UnicodeDecodeError):
+        return body_bytes.decode('utf-8', errors='replace')
+
+
+class HttpClient:
+    """Asynchronous HTTP client powered by httpx."""
+
+    def __init__(self, transport: Any = None, default_timeout: float = DEFAULT_TIMEOUT_SECONDS):
+        self._transport = transport
+        self.default_timeout = default_timeout
+
+    @staticmethod
+    def is_available() -> bool:
+        """Return True if httpx is installed and importable."""
+        return httpx is not None
+
+    async def send(
+        self,
+        config: RequestConfig,
+        timeout: float | None = None,
+        cancel_token: CancellationToken | None = None,
+    ) -> ResponseData:
+        """Send an HTTP request asynchronously and return ResponseData."""
+        if httpx is None:
+            raise RequestError(
+                error_type='dependency',
+                message='httpx is not installed. Install it with: sudo pacman -S python-httpx',
+            )
+
+        if cancel_token is not None and cancel_token.is_cancelled():
+            raise RequestError(error_type='cancelled', message='Request cancelled.')
+
+        req_kwargs = prepare_request_kwargs(config)
+        effective_timeout = self.default_timeout if timeout is None else timeout
+        start = time.perf_counter()
+
+        logger.debug('Sending %s %s', req_kwargs['method'], req_kwargs['url'])
+
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                timeout=effective_timeout,
+                follow_redirects=True,
+            ) as client:
+                response = await client.request(**req_kwargs)
+        except asyncio.CancelledError as exc:
+            logger.info('Request cancelled: %s %s', req_kwargs['method'], req_kwargs['url'])
+            raise RequestError(error_type='cancelled', message='Request cancelled.') from exc
+        except httpx.TimeoutException as exc:
+            logger.warning('Request timed out: %s %s', req_kwargs['method'], req_kwargs['url'])
+            raise RequestError(
+                error_type='timeout',
+                message=f'Request timed out after {effective_timeout:g}s.',
+                details=str(exc),
+            ) from exc
+        except httpx.ConnectError as exc:
+            err = classify_connect_error(exc)
+            logger.warning('%s error: %s', err.error_type, err.details)
+            raise err from exc
+        except httpx.HTTPError as exc:
+            logger.warning('HTTP transport error: %s', exc)
+            raise RequestError(
+                error_type='http',
+                message=f'HTTP error: {exc}',
+                details=str(exc),
+            ) from exc
+
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        body_bytes = response.content
+        headers_list = list(response.headers.multi_items())
+        content_type = response.headers.get('content-type', '')
+        body_text = _decode_body(body_bytes, response.encoding)
+
+        logger.info(
+            'Response %d %s (%d bytes, %.1f ms)',
+            response.status_code,
+            response.reason_phrase,
+            len(body_bytes),
+            elapsed_ms,
+        )
+
+        return ResponseData(
+            status_code=response.status_code,
+            reason_phrase=response.reason_phrase,
+            headers=headers_list,
+            body_bytes=body_bytes,
+            body_text=body_text,
+            content_type=content_type,
+            elapsed_ms=elapsed_ms,
+            size_bytes=len(body_bytes),
+            url=str(response.url),
+            http_version=response.http_version,
+        )
+
+    def send_in_background(
+        self,
+        config: RequestConfig,
+        on_success: Callable[[ResponseData], None],
+        on_error: Callable[[RequestError], None],
+        timeout: float | None = None,
+        cancel_token: CancellationToken | None = None,
+    ) -> threading.Thread:
+        """Execute a request on a background daemon thread without blocking the UI."""
+        token = cancel_token or CancellationToken()
+
+        def worker():
+            async def runner():
+                loop = asyncio.get_running_loop()
+                task = asyncio.create_task(
+                    self.send(config, timeout=timeout, cancel_token=token)
+                )
+                token.attach_task(loop, task)
+                return await task
+
+            try:
+                result = asyncio.run(runner())
+            except RequestError as err:
+                on_error(err)
+            except Exception as exc:  # pragma: no cover - defensive fallback
+                logger.exception('Unexpected error during HTTP request')
+                on_error(
+                    RequestError(
+                        error_type='unknown',
+                        message=f'Unexpected error: {exc}',
+                        details=str(exc),
+                    )
+                )
+            else:
+                on_success(result)
+
+        thread = threading.Thread(target=worker, daemon=True, name='reqlab-http')
+        thread.start()
+        return thread

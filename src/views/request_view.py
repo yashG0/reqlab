@@ -173,14 +173,14 @@ class RequestView(Gtk.Box):
 
         paned.set_start_child(request_box)
 
-        # Response placeholder section (implemented in Phases 3 & 4)
-        response_placeholder = Adw.StatusPage()
-        response_placeholder.set_icon_name('network-transmit-receive-symbolic')
-        response_placeholder.set_title(_('Ready to Send'))
-        response_placeholder.set_description(
-            _('Configure your request above. Live HTTP responses will appear here in Phase 3.')
+        # Response placeholder section (upgraded to full viewer in Phase 4)
+        self.response_placeholder = Adw.StatusPage()
+        self.response_placeholder.set_icon_name('network-transmit-receive-symbolic')
+        self.response_placeholder.set_title(_('Ready to Send'))
+        self.response_placeholder.set_description(
+            _('Configure your request above and click Send.')
         )
-        paned.set_end_child(response_placeholder)
+        paned.set_end_child(self.response_placeholder)
 
         self.append(paned)
 
@@ -354,3 +354,13 @@ class RequestView(Gtk.Box):
     def clear_error(self):
         """Hide the inline error banner."""
         self.error_banner.set_revealed(False)
+
+    def show_response_summary(self, status_code: int, reason: str, elapsed_ms: float, size_bytes: int):
+        """Display a concise response summary in the response area."""
+        status_text = f'{status_code} {reason}'.strip()
+        self.response_placeholder.set_title(status_text)
+        self.response_placeholder.set_description(
+            _('{time:.0f} ms  •  {size} bytes').format(time=elapsed_ms, size=size_bytes)
+        )
+        icon = 'emblem-ok-symbolic' if 200 <= status_code < 400 else 'dialog-warning-symbolic'
+        self.response_placeholder.set_icon_name(icon)
