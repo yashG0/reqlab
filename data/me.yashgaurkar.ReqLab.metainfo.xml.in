@@ -29,6 +29,20 @@
   </branding>
 
   <releases>
+    <release version="1.7.0" date="2026-12-19">
+      <description translate="no">
+        <p>Typography, smart JSON editor, structured environments, and refined native polish.</p>
+        <ul>
+          <li>Restrained GNOME accent styling with flat underline tabs and neutral segmented controls.</li>
+          <li>JetBrains Mono code typography (ligatures off by default, configurable in Preferences).</li>
+          <li>Smart GtkSourceView 5 JSON editor with auto-close pairs, matching brackets, smart Enter, live validation, Format, Minify, and Clear.</li>
+          <li>Structured Environments editor with Text/Secret types, Secret Service storage, inline editing, visibility toggle, and Duplicate action.</li>
+          <li>History HTTP method and status filters plus explanatory repeat-count tooltips.</li>
+          <li>Collections no-match search state, 60/40 draggable request/response split, and accessible icon labels.</li>
+          <li>Modern README with logo, badges, and dark/light screenshots.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.0" date="2026-12-19">
       <description translate="no">
         <p>UI/UX refinement release (Phases 0–7).</p>

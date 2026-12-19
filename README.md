@@ -1,30 +1,90 @@
-# ReqLab
+<div align="center">
 
-**Explore. Test. Understand.**
+  <img src="data/icons/hicolor/scalable/apps/me.yashgaurkar.ReqLab.svg" alt="ReqLab Logo" width="112" height="112" />
 
-ReqLab is a lightweight, native GNOME API testing workbench built with Python 3, GTK4, Libadwaita, `httpx`, and SQLite.
+  <h1>ReqLab</h1>
+
+  <p><strong>Explore. Test. Understand.</strong></p>
+  <p>A lightweight, fast, native GNOME REST API testing workbench built with Python 3, GTK4, Libadwaita, <code>httpx</code>, and SQLite.</p>
+
+  <p>
+    <a href="https://github.com/yashG0/reqlab/releases/tag/v1.7.0"><img src="https://img.shields.io/badge/version-1.7.0-3584e4?style=flat-square" alt="Version 1.7.0" /></a>
+    <img src="https://img.shields.io/badge/platform-Linux-2d2d2d?style=flat-square&logo=linux&logoColor=white" alt="Platform Linux" />
+    <img src="https://img.shields.io/badge/UI-GTK4%20%2B%20Libadwaita-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GTK4 + Libadwaita" />
+    <img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3" />
+    <a href="COPYING"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-green?style=flat-square" alt="GPL-3.0-or-later" /></a>
+  </p>
+
+  <p>
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#installation">Installation</a> ·
+    <a href="#keyboard-shortcuts">Shortcuts</a> ·
+    <a href="#testing">Testing</a>
+  </p>
+
+</div>
+
+---
+
+## Screenshots
+
+### Request Workbench — Dark & Light Modes
+
+| Dark Mode | Light Mode |
+| :---: | :---: |
+| ![ReqLab Request Workbench Dark](asserts/ss/Screenshot%20From%202026-12-19%2018-11-21.png) | ![ReqLab Request Workbench Light](asserts/ss/Screenshot%20From%202026-12-19%2018-11-40.png) |
+
+### Collections, History & Environments
+
+| Collections | History |
+| :---: | :---: |
+| ![ReqLab Collections](asserts/ss/Screenshot%20From%202026-12-19%2018-11-24.png) | ![ReqLab History](asserts/ss/Screenshot%20From%202026-12-19%2018-11-25.png) |
+
+<div align="center">
+  <img src="asserts/ss/Screenshot%20From%202026-12-19%2018-11-27.png" alt="ReqLab Environments" width="85%" />
+  <br />
+  <sub><em>Structured Environments editor with Text/Secret variable types and inline editing</em></sub>
+</div>
+
+---
 
 ## Features
 
-- **Native GNOME UI** with system, light, and dark themes and responsive collapsible sidebar.
-- **HTTP request builder** for `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS`.
-- **Query parameters, headers, and bodies** (`None`, `JSON` with formatter, `Raw`, `Form URL-encoded`, and `Multipart` with `@path` file uploads).
-- **Asynchronous execution** powered by `httpx` with timeouts, cancellation, and structured error reporting.
-- **Response inspection** with status badge, duration, size, formatted JSON / raw views, headers list, copy, save to file, binary detection, and large-body preview guards.
-- **SQLite persistence** with collections, nested folders, saved requests, and automatic execution history (`~/.local/share/reqlab/reqlab.db`).
-- **Environments & authentication** with `{{variable}}` substitution, active environment switcher, Bearer/Basic/API Key auth, and `libsecret` Secret Service credential storage.
-- **Import & export** for cURL commands, ReqLab native collection JSON, and Postman Collection v2.1.
-- **Automated response assertions** (`src/core/assertions.py`).
+- **Native GNOME Design** — Built with GTK4 + Libadwaita, adaptive collapsible sidebar (`F9`), restrained system accent color support, and System / Light / Dark themes.
+- **Multiple Request Tabs** — Work across multiple requests with `AdwTabView` / `AdwTabBar` (`Ctrl+T`, `Ctrl+W`), smart `METHOD /path` titles, `•` dirty indicator, and tab context menu.
+- **HTTP Request Builder** — Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS` with query params, headers, auth (`Bearer`, `Basic`, `API Key`), and `None` / `JSON` / `Raw` / `Form` / `Multipart` bodies.
+- **Smart JSON Editor** — Powered by `GtkSourceView 5` (with automatic `GtkTextView` fallback), matching bracket highlighting, auto-closing pairs, smart Enter, live `Valid JSON` / error line underline, **Format**, **Minify**, and **Clear**.
+- **Async HTTP Engine** — Powered by `httpx` with total wall-clock timeout deadlines (`asyncio.timeout`), per-request timeout overrides, cancellation, and structured error pages (`Send Again` + expandable details).
+- **Compact Response Viewer** — 60/40 draggable split, 2-row chrome, status chip with redirect chain popover, `Formatted | Raw` view, `Wrap` toggle, `Ctrl+F` find with match counts, context-aware **Copy** (body or headers), smart **Save** filename, binary detection, and 512 KB preview guard.
+- **Collections & History** — Local SQLite persistence (`~/.local/share/reqlab/reqlab.db`) with collapsible collections, nested folders, `⋮` action menus, `Ctrl+F` search, day-grouped history, relative local timestamps, method/status filters, `×N` repeat collapse badges with tooltips, and **Undo** delete toasts.
+- **Environments & Secret Service** — Reuse `{{variables}}` across URLs, params, headers, and bodies with inline editing, `Text` / `Secret` types, masked values with visibility toggle, and **`libsecret` Secret Service** credential storage (no plaintext secrets in SQLite).
+- **Import, Export & Testing** — Import/export cURL commands, ReqLab native JSON, and Postman Collection v2.1; run built-in **Assertions** (`status`, `elapsed_ms`, `header`, `json_path`, `body`) and **Extract** variables for request chaining.
 
-## Dependencies
+---
 
-- Python 3
-- GTK 4 & Libadwaita (`python-gobject`)
-- `httpx` (`python-httpx`)
-- `libsecret` (for system Secret Service storage)
-- Meson & Ninja (for building and installing)
+## Installation
 
-## Build & Run
+### AppImage (Linux x86_64)
+
+Download `ReqLab-x86_64.AppImage` from the [Releases](https://github.com/yashG0/reqlab/releases) page:
+
+```bash
+chmod +x ReqLab-x86_64.AppImage
+./ReqLab-x86_64.AppImage
+```
+
+To build the AppImage locally (requires `appimagetool` and `rsvg-convert`):
+
+```bash
+./packaging/build-appimage.sh
+```
+
+The AppImage is generated at `dist/ReqLab-x86_64.AppImage`.
+
+### Build from Source (Meson)
+
+**Dependencies:** Python 3, GTK 4, Libadwaita (`python-gobject`), `python-httpx`, `libsecret`, Meson, Ninja *(optional: `gtksourceview5` for syntax highlighting, `jetbrains-mono` font for code views)*.
 
 ```bash
 meson setup build --prefix="$HOME/.local"
@@ -39,48 +99,66 @@ Run with debug logging:
 REQLAB_DEBUG=1 reqlab
 ```
 
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+Enter` | Send request |
+| `Ctrl+L` | Focus URL bar |
+| `Ctrl+S` | Save request (updates in place when opened from Collections) |
+| `Ctrl+Shift+S` | Save request as a new copy |
+| `Ctrl+T` | New request tab |
+| `Ctrl+W` | Close request tab |
+| `Ctrl+F` | Find in response / Search Collections or History |
+| `F9` | Toggle sidebar |
+| `Ctrl+,` | Open Preferences |
+| `Ctrl+Q` | Quit |
+
+---
+
 ## Testing
 
-Run unit tests (core logic, HTTP mocked transport, database, variables, export/import, assertions):
+Run the unit test suite (request builder, HTTP mocked transport, response parser, SQLite repository, variables/auth, chaining, export/import, assertions):
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-Run Meson validation tests (desktop file, GSettings schema, AppStream metainfo):
+Run Meson validation tests (desktop entry, GSettings schema, AppStream metainfo):
 
 ```bash
 meson test -C build --print-errorlogs
 ```
 
-## Keyboard Shortcuts
+---
 
-| Shortcut | Action |
-|---|---|
-| `Ctrl+Enter` | Send request |
-| `Ctrl+S` | Save request |
-| `F9` | Toggle sidebar |
-| `Ctrl+,` | Open Preferences |
-| `Ctrl+Q` | Quit |
+## Project Structure
 
-## AppImage
-
-Build an AppImage (requires `appimagetool` in `PATH`):
-
-```bash
-./packaging/build-appimage.sh
+```text
+reqlab/
+├── asserts/ss/          # Application screenshots (dark & light)
+├── data/                # Icons, desktop entry, GSettings schema, AppStream metainfo
+├── docs/                # Architecture & UI/UX decision log (decisions.md)
+├── packaging/           # AppImage build script
+├── src/
+│   ├── core/            # UI-independent HTTP client, builder, parser, variables, assertions, chaining
+│   ├── database/        # SQLite connection, schema migrations, models, repository
+│   ├── services/        # Secret Service (libsecret) and cURL/collection import-export
+│   ├── views/           # GTK4/Libadwaita views (Request, Response, Code, Collections, History, Environments)
+│   ├── main.py          # Application entry point, logging, theme & preferences
+│   ├── window.py        # Main window, tabs, actions, and orchestration
+│   └── style.css        # Restrained semantic Libadwaita styling
+└── tests/               # Automated unit tests (42 tests)
 ```
 
-The resulting AppImage is written to `dist/ReqLab-<arch>.AppImage`.
-
-## Flatpak
-
-A manifest is included at [me.yashgaurkar.ReqLab.json](me.yashgaurkar.ReqLab.json):
-
-```bash
-flatpak-builder --user --install --force-clean build-flatpak me.yashgaurkar.ReqLab.json
-```
+---
 
 ## License
 
-GPL-3.0-or-later — see [COPYING](COPYING).
+ReqLab is licensed under the **GNU General Public License v3.0 or later** — see [COPYING](COPYING) for details.
+
+<div align="center">
+  <sub>Built by <a href="https://github.com/yashG0">Yash Gaurkar</a> · © 2026</sub>
+</div>
