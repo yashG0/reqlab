@@ -46,6 +46,21 @@ ERROR_TITLES = {
 }
 
 
+def parse_set_cookies(headers: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """Parse Set-Cookie headers into (name, value, attributes) tuples."""
+    cookies: list[tuple[str, str, str]] = []
+    for key, value in headers:
+        if key.lower() != 'set-cookie':
+            continue
+        parts = [p.strip() for p in value.split(';')]
+        if not parts or '=' not in parts[0]:
+            continue
+        name, cookie_val = parts[0].split('=', 1)
+        attrs = '; '.join(parts[1:]) if len(parts) > 1 else ''
+        cookies.append((name.strip(), cookie_val.strip(), attrs))
+    return cookies
+
+
 def _derive_save_filename(response: ResponseData, parsed: ParsedResponse | None) -> str:
     """Extract filename from Content-Disposition header or derive from URL path."""
     for key, value in response.headers:
@@ -90,7 +105,17 @@ class ResponseView(Gtk.Box):
 
         self._stack = Gtk.Stack()
         self._stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self._stack.set_transition_duration(220)
         self._stack.set_vexpand(True)
+        self._pulse_timer_id: int | None = None
+        self._elapsed_timer_id: int | None = None
+        self._send_started_at: float = 0.0
+
+        self._progress_bar = Gtk.ProgressBar()
+        self._progress_bar.set_pulse_step(0.08)
+        self._progress_bar.add_css_class('response-progress')
+        self._progress_bar.set_visible(False)
+        self.append(self._progress_bar)
         self.append(self._stack)
 
         self._build_empty_page()
@@ -101,54 +126,107 @@ class ResponseView(Gtk.Box):
         self.show_empty()
 
     def _build_empty_page(self):
-        page = Adw.StatusPage()
-        page.set_icon_name('network-transmit-receive-symbolic')
-        page.set_title(_('Ready to Send'))
-        page.set_description(_('Configure your request above and click Send.'))
-        self._stack.add_named(page, 'empty')
-
-    def _build_loading_page(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_valign(Gtk.Align.CENTER)
         box.set_halign(Gtk.Align.CENTER)
         box.set_margin_top(24)
         box.set_margin_bottom(24)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
 
-        spinner = Gtk.Spinner()
-        spinner.set_size_request(32, 32)
-        spinner.start()
+        icon = Gtk.Image.new_from_icon_name('network-transmit-receive-symbolic')
+        icon.set_pixel_size(36)
+        icon.add_css_class('dim-label')
+        box.append(icon)
+
+        title = Gtk.Label(label=_('No Response Yet'))
+        title.add_css_class('heading')
+        box.append(title)
+
+        desc = Gtk.Label(label=_('Send a request above to inspect status, headers, and body.'))
+        desc.add_css_class('dim-label')
+        desc.add_css_class('caption')
+        desc.set_justify(Gtk.Justification.CENTER)
+        box.append(desc)
+
+        self._stack.add_named(box, 'empty')
+
+    def _build_loading_page(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_valign(Gtk.Align.CENTER)
+        box.set_halign(Gtk.Align.CENTER)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+
+        if hasattr(Adw, 'Spinner'):
+            spinner = Adw.Spinner()
+            spinner.set_size_request(32, 32)
+        else:
+            spinner = Gtk.Spinner()
+            spinner.set_size_request(32, 32)
+            spinner.start()
         box.append(spinner)
 
-        label = Gtk.Label(label=_('Sending request…'))
-        label.add_css_class('title-4')
-        label.add_css_class('dim-label')
-        box.append(label)
+        self._loading_label = Gtk.Label(label=_('Sending request…'))
+        self._loading_label.add_css_class('heading')
+        box.append(self._loading_label)
+
+        self._loading_time_label = Gtk.Label(label='0.0 s')
+        self._loading_time_label.add_css_class('dim-label')
+        self._loading_time_label.add_css_class('numeric')
+        self._loading_time_label.add_css_class('caption')
+        box.append(self._loading_time_label)
 
         self._stack.add_named(box, 'loading')
 
     def _build_error_page(self):
-        self._error_page = Adw.StatusPage()
-        self._error_page.set_icon_name('dialog-error-symbolic')
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        content.set_halign(Gtk.Align.CENTER)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_valign(Gtk.Align.CENTER)
+        box.set_halign(Gtk.Align.CENTER)
+        box.set_margin_top(16)
+        box.set_margin_bottom(16)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
+
+        self._error_icon = Gtk.Image.new_from_icon_name('network-error-symbolic')
+        self._error_icon.set_pixel_size(36)
+        self._error_icon.add_css_class('dim-label')
+        box.append(self._error_icon)
+
+        self._error_title_label = Gtk.Label(wrap=True)
+        self._error_title_label.add_css_class('heading')
+        self._error_title_label.set_justify(Gtk.Justification.CENTER)
+        box.append(self._error_title_label)
+
+        self._error_desc_label = Gtk.Label(wrap=True)
+        self._error_desc_label.add_css_class('dim-label')
+        self._error_desc_label.add_css_class('caption')
+        self._error_desc_label.set_justify(Gtk.Justification.CENTER)
+        self._error_desc_label.set_max_width_chars(48)
+        box.append(self._error_desc_label)
 
         send_again_btn = Gtk.Button(label=_('Send Again'))
         send_again_btn.add_css_class('pill')
         send_again_btn.set_halign(Gtk.Align.CENTER)
+        send_again_btn.set_margin_top(4)
         send_again_btn.connect('clicked', lambda *_: self.emit('send-again'))
-        content.append(send_again_btn)
+        box.append(send_again_btn)
 
         self._error_expander = Gtk.Expander(label=_('Technical Details'))
+        self._error_expander.set_halign(Gtk.Align.CENTER)
         self._error_details_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
         self._error_details_label.add_css_class('dim-label')
-        self._error_details_label.add_css_class('body-editor')
-        self._error_details_label.set_margin_top(8)
+        self._error_details_label.add_css_class('code')
+        self._error_details_label.set_margin_top(6)
+        self._error_details_label.set_max_width_chars(56)
         self._error_expander.set_child(self._error_details_label)
-        content.append(self._error_expander)
+        box.append(self._error_expander)
 
-        self._error_page.set_child(content)
-        self._stack.add_named(self._error_page, 'error')
+        scrolled.set_child(box)
+        self._stack.add_named(scrolled, 'error')
 
     def _build_response_page(self):
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -204,12 +282,15 @@ class ResponseView(Gtk.Box):
         spacer.set_hexpand(True)
         status_bar.append(spacer)
 
+        actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        actions_box.add_css_class('linked')
+
         self.find_button = Gtk.ToggleButton()
         self.find_button.set_icon_name('edit-find-symbolic')
         self.find_button.add_css_class('flat')
         self.find_button.set_tooltip_text(_('Find in response (Ctrl+F)'))
         self.find_button.update_property([Gtk.AccessibleProperty.LABEL], [_('Find in response')])
-        status_bar.append(self.find_button)
+        actions_box.append(self.find_button)
 
         self.copy_button = Gtk.Button()
         self.copy_button.set_icon_name('edit-copy-symbolic')
@@ -217,7 +298,7 @@ class ResponseView(Gtk.Box):
         self.copy_button.set_tooltip_text(_('Copy active tab (body or headers)'))
         self.copy_button.update_property([Gtk.AccessibleProperty.LABEL], [_('Copy response')])
         self.copy_button.connect('clicked', lambda *_: self._on_copy_clicked())
-        status_bar.append(self.copy_button)
+        actions_box.append(self.copy_button)
 
         self.save_button = Gtk.Button()
         self.save_button.set_icon_name('document-save-symbolic')
@@ -225,7 +306,38 @@ class ResponseView(Gtk.Box):
         self.save_button.set_tooltip_text(_('Save response body to file'))
         self.save_button.update_property([Gtk.AccessibleProperty.LABEL], [_('Save response body')])
         self.save_button.connect('clicked', lambda *_: self._on_save_clicked())
-        status_bar.append(self.save_button)
+        actions_box.append(self.save_button)
+
+        overflow_btn = Gtk.MenuButton()
+        overflow_btn.set_icon_name('view-more-symbolic')
+        overflow_btn.add_css_class('flat')
+        overflow_btn.set_tooltip_text(_('More response actions'))
+        overflow_btn.update_property([Gtk.AccessibleProperty.LABEL], [_('More response actions')])
+        overflow_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        overflow_box.set_margin_top(4)
+        overflow_box.set_margin_bottom(4)
+        overflow_box.set_margin_start(4)
+        overflow_box.set_margin_end(4)
+        overflow_popover = Gtk.Popover()
+        overflow_popover.set_child(overflow_box)
+
+        def add_resp_action(label: str, callback):
+            btn = Gtk.Button(label=label)
+            btn.add_css_class('flat')
+            lbl = btn.get_child()
+            if isinstance(lbl, Gtk.Label):
+                lbl.set_xalign(0)
+            btn.connect('clicked', lambda *_: (overflow_popover.popdown(), callback()))
+            overflow_box.append(btn)
+
+        add_resp_action(_('Copy Formatted Body'), lambda: self._copy_body_mode(True))
+        add_resp_action(_('Copy Raw Body'), lambda: self._copy_body_mode(False))
+        add_resp_action(_('Copy Headers'), self._copy_headers_only)
+        add_resp_action(_('Save Body…'), self._on_save_clicked)
+        overflow_btn.set_popover(overflow_popover)
+        actions_box.append(overflow_btn)
+
+        status_bar.append(actions_box)
 
         container.append(status_bar)
 
@@ -242,6 +354,10 @@ class ResponseView(Gtk.Box):
 
         headers_tab = self._build_headers_tab()
         self.headers_page = self.view_stack.add_titled(headers_tab, 'headers', _('Headers'))
+
+        cookies_tab = self._build_cookies_tab()
+        self.cookies_page = self.view_stack.add_titled(cookies_tab, 'cookies', _('Cookies'))
+        self.cookies_page.set_visible(False)
 
         assertions_tab = self._build_assertions_tab()
         self.assertions_page = self.view_stack.add_titled(assertions_tab, 'assertions', _('Assertions'))
@@ -392,6 +508,72 @@ class ResponseView(Gtk.Box):
 
         scrolled.set_child(self.headers_list)
         return scrolled
+
+    def _build_cookies_tab(self) -> Gtk.Widget:
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_vexpand(True)
+
+        self.cookies_list = Gtk.ListBox()
+        self.cookies_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.cookies_list.add_css_class('boxed-list')
+        self.cookies_list.set_margin_top(8)
+        self.cookies_list.set_margin_bottom(8)
+        self.cookies_list.set_margin_start(12)
+        self.cookies_list.set_margin_end(12)
+
+        placeholder = Gtk.Label(label=_('No cookies in response.'))
+        placeholder.add_css_class('dim-label')
+        placeholder.set_margin_top(16)
+        placeholder.set_margin_bottom(16)
+        self.cookies_list.set_placeholder(placeholder)
+
+        scrolled.set_child(self.cookies_list)
+        return scrolled
+
+    def _populate_cookies(self, headers: list[tuple[str, str]]):
+        while (child := self.cookies_list.get_first_child()) is not None:
+            self.cookies_list.remove(child)
+        cookies = parse_set_cookies(headers)
+        self.cookies_page.set_visible(bool(cookies))
+        self.cookies_page.set_title(
+            _('Cookies ({n})').format(n=len(cookies)) if cookies else _('Cookies')
+        )
+        for name, value, attrs in cookies:
+            subtitle = f'{value}  ({attrs})' if attrs else value
+            row = Adw.ActionRow(
+                title=GLib.markup_escape_text(name),
+                subtitle=GLib.markup_escape_text(subtitle),
+            )
+            row.set_subtitle_selectable(True)
+            row.add_css_class('property')
+            self.cookies_list.append(row)
+
+    def _copy_headers_only(self):
+        if self._current_response is None or not self._current_response.headers:
+            self.emit('toast', _('No headers to copy.'))
+            return
+        text = '\n'.join(f'{k}: {v}' for k, v in self._current_response.headers)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(text)
+            self.emit('toast', _('Response headers copied to clipboard.'))
+
+    def _copy_body_mode(self, formatted: bool):
+        if self._current_response is None or self._current_parsed is None:
+            return
+        if self._current_parsed.is_binary:
+            self.emit('toast', _('Cannot copy binary response to clipboard.'))
+            return
+        text = (
+            self._current_parsed.formatted_body
+            if formatted and self._current_parsed.is_json and not self._current_parsed.is_truncated
+            else self._current_response.body_text
+        )
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(text)
+            self.emit('toast', _('Response copied to clipboard.'))
 
     def _build_assertions_tab(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
@@ -663,19 +845,49 @@ class ResponseView(Gtk.Box):
 
         self.emit('toast', _('Response saved.'))
 
+    def _stop_loading_animation(self):
+        if self._pulse_timer_id is not None:
+            GLib.source_remove(self._pulse_timer_id)
+            self._pulse_timer_id = None
+        if self._elapsed_timer_id is not None:
+            GLib.source_remove(self._elapsed_timer_id)
+            self._elapsed_timer_id = None
+        self._progress_bar.set_visible(False)
+
     def show_empty(self):
         """Show the initial empty state."""
+        self._stop_loading_animation()
         self._stack.set_visible_child_name('empty')
 
     def show_loading(self):
-        """Show the loading state while a request is in flight."""
+        """Show the animated loading state with pulsing progress bar and live timer."""
+        import time
+        self._stop_loading_animation()
+        self._send_started_at = time.monotonic()
+        self._loading_time_label.set_text('0.0 s')
+        self._progress_bar.set_visible(True)
         self._stack.set_visible_child_name('loading')
 
+        def on_pulse():
+            self._progress_bar.pulse()
+            return GLib.SOURCE_CONTINUE
+
+        def on_tick():
+            elapsed = time.monotonic() - self._send_started_at
+            self._loading_time_label.set_text(f'{elapsed:.1f} s')
+            return GLib.SOURCE_CONTINUE
+
+        self._pulse_timer_id = GLib.timeout_add(65, on_pulse)
+        self._elapsed_timer_id = GLib.timeout_add(100, on_tick)
+
     def show_error_state(self, err: RequestError):
-        """Display an inline error page with Send Again and expandable details."""
+        """Display a compact inline error page with Send Again and expandable details."""
+        self._stop_loading_animation()
         title = _(ERROR_TITLES.get(err.error_type, 'Request Failed'))
-        self._error_page.set_title(title)
-        self._error_page.set_description(err.message)
+        icon_name = 'network-error-symbolic' if err.error_type in ('dns', 'connection') else 'dialog-error-symbolic'
+        self._error_icon.set_from_icon_name(icon_name)
+        self._error_title_label.set_text(title)
+        self._error_desc_label.set_text(err.message)
         details = f'Type: {err.error_type}\n{err.details or err.message}'
         self._error_details_label.set_text(details)
         self._error_expander.set_expanded(False)
@@ -687,6 +899,7 @@ class ResponseView(Gtk.Box):
         assertion_results: list[AssertionResult] | None = None,
     ):
         """Parse and display a captured HTTP response and optional assertion results."""
+        self._stop_loading_animation()
         self._current_response = response
         self._current_parsed = parse_response(response)
 
@@ -705,6 +918,7 @@ class ResponseView(Gtk.Box):
             f'URL: {response.url}',
             f'Protocol: {response.http_version or "HTTP"}',
             f'Content-Type: {response.content_type or "—"}',
+            f'Encoding: {response.encoding or "utf-8"}',
             f'Redirects: {response.redirect_count}',
         ]
         if response.redirect_urls:
@@ -723,6 +937,7 @@ class ResponseView(Gtk.Box):
             self.notice_banner.set_revealed(False)
 
         self._populate_headers(self._current_parsed.headers)
+        self._populate_cookies(self._current_parsed.headers)
         self._populate_assertions(assertion_results or [])
         ctype = response.content_type.lower()
         if self._current_parsed.is_json:

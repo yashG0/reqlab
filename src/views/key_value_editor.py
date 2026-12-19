@@ -97,8 +97,8 @@ class KeyValueEditor(Gtk.Box):
         self._value_placeholder = value_placeholder
         self._rows: list[KeyValueRow] = []
 
-        self.set_margin_top(12)
-        self.set_margin_bottom(12)
+        self.set_margin_top(8)
+        self.set_margin_bottom(8)
         self.set_margin_start(12)
         self.set_margin_end(12)
 
@@ -108,26 +108,32 @@ class KeyValueEditor(Gtk.Box):
         add_content.append(Gtk.Image.new_from_icon_name('list-add-symbolic'))
         add_content.append(Gtk.Label(label=add_label))
         add_btn.set_child(add_content)
+        add_btn.add_css_class('flat')
         add_btn.connect('clicked', lambda *_: self.add_row())
         toolbar.append(add_btn)
+
+        self._empty_hint = Gtk.Label(label=empty_label, xalign=0)
+        self._empty_hint.add_css_class('dim-label')
+        self._empty_hint.add_css_class('caption')
+        toolbar.append(self._empty_hint)
         self.append(toolbar)
 
         self._list_box = Gtk.ListBox()
         self._list_box.set_selection_mode(Gtk.SelectionMode.NONE)
         self._list_box.add_css_class('boxed-list')
 
-        placeholder = Gtk.Label(label=empty_label)
-        placeholder.add_css_class('dim-label')
-        placeholder.set_margin_top(12)
-        placeholder.set_margin_bottom(12)
-        self._list_box.set_placeholder(placeholder)
+        self._scrolled = Gtk.ScrolledWindow()
+        self._scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._scrolled.set_propagate_natural_height(True)
+        self._scrolled.set_vexpand(False)
+        self._scrolled.set_child(self._list_box)
+        self._scrolled.set_visible(False)
+        self.append(self._scrolled)
 
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_propagate_natural_height(True)
-        scrolled.set_vexpand(False)
-        scrolled.set_child(self._list_box)
-        self.append(scrolled)
+    def _sync_empty_state(self):
+        has_rows = bool(self._rows)
+        self._empty_hint.set_visible(not has_rows)
+        self._scrolled.set_visible(has_rows)
 
     def add_row(self, entry=None):
         """Append a new editable row."""
@@ -148,12 +154,14 @@ class KeyValueEditor(Gtk.Box):
 
         self._rows.append(row_widget)
         self._list_box.append(list_row)
+        self._sync_empty_state()
         self.emit('changed')
 
     def _remove_row(self, row_widget: KeyValueRow, list_row: Gtk.ListBoxRow):
         if row_widget in self._rows:
             self._rows.remove(row_widget)
         self._list_box.remove(list_row)
+        self._sync_empty_state()
         self.emit('changed')
 
     def get_entries(self) -> list[KeyValueEntry]:
@@ -169,3 +177,4 @@ class KeyValueEditor(Gtk.Box):
                 self._list_box.remove(parent)
         for entry in entries:
             self.add_row(entry)
+        self._sync_empty_state()

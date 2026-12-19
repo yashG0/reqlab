@@ -101,6 +101,7 @@ class RequestView(Gtk.Box):
 
         self.url_entry = Gtk.Entry()
         self.url_entry.set_hexpand(True)
+        self.url_entry.set_width_chars(14)
         self.url_entry.set_placeholder_text('https://api.example.com/users')
         self.url_entry.set_tooltip_text(_('Request URL'))
         self.url_entry.set_input_purpose(Gtk.InputPurpose.URL)
@@ -109,17 +110,11 @@ class RequestView(Gtk.Box):
         self.url_entry.connect('activate', lambda *_: self._on_send_clicked())
         bar.append(self.url_entry)
 
-        self.send_button = Gtk.Button()
+        self.send_button = Gtk.Button(label=_('Send'))
         self.send_button.add_css_class('suggested-action')
         self.send_button.add_css_class('send-button')
+        self.send_button.set_size_request(76, -1)
         self.send_button.set_tooltip_text(_('Send request (Ctrl+Enter)'))
-        self._send_spinner = Gtk.Spinner()
-        self._send_label = Gtk.Label(label=_('Send'))
-        btn_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_content.append(self._send_spinner)
-        btn_content.append(self._send_label)
-        self.send_button.set_child(btn_content)
-        self._send_spinner.set_visible(False)
         self.send_button.connect('clicked', lambda *_: self._on_send_clicked())
         bar.append(self.send_button)
 
@@ -167,12 +162,24 @@ class RequestView(Gtk.Box):
         self._paned_ratio_applied = False
 
         def apply_initial_ratio(*_args):
-            if self._paned_ratio_applied:
-                return
             height = paned.get_height()
-            if height > 200:
-                paned.set_position(int(height * 0.60))
+            if height <= 200:
+                return
+            min_pane = 140
+            if not self._paned_ratio_applied:
+                saved_pos = getattr(self, '_saved_paned_pos', 0)
+                if min_pane < saved_pos < height - min_pane:
+                    paned.set_position(saved_pos)
+                else:
+                    paned.set_position(int(height * 0.60))
                 self._paned_ratio_applied = True
+            else:
+                # Keep divider within usable bounds when resizing between fullscreen & small window
+                pos = paned.get_position()
+                if pos > height - min_pane:
+                    paned.set_position(max(min_pane, height - min_pane))
+                elif pos < min_pane:
+                    paned.set_position(min_pane)
 
         paned.connect('notify::height', apply_initial_ratio)
 
@@ -238,8 +245,13 @@ class RequestView(Gtk.Box):
         switcher.set_margin_bottom(0)
         switcher.set_halign(Gtk.Align.START)
         switcher.set_margin_start(12)
+        switcher.set_margin_end(12)
 
-        request_box.append(switcher)
+        tabs_scroller = Gtk.ScrolledWindow()
+        tabs_scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        tabs_scroller.set_child(switcher)
+
+        request_box.append(tabs_scroller)
         request_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         request_box.append(self.config_stack)
 
@@ -826,6 +838,14 @@ class RequestView(Gtk.Box):
         self.clear_error()
         self.emit('send-requested', config)
 
+    def set_saved_paned_position(self, pos: int):
+        """Provide a saved divider position (0 keeps the default 60/40 ratio)."""
+        self._saved_paned_pos = max(0, int(pos))
+
+    def get_paned_position(self) -> int:
+        """Return the current vertical divider position in pixels."""
+        return self._paned.get_position()
+
     def get_timeout_override(self) -> float | None:
         """Return per-request timeout in seconds, or None to use global default."""
         val = int(self.timeout_override_spin.get_value())
@@ -843,18 +863,16 @@ class RequestView(Gtk.Box):
         )
 
     def set_sending(self, is_sending: bool):
-        """Toggle between idle (Send) and sending (Cancel + spinner) states."""
+        """Toggle between idle (Send) and sending (Cancel) states."""
         self._is_sending = is_sending
         if is_sending:
-            self._send_spinner.set_visible(True)
-            self._send_spinner.start()
-            self._send_label.set_text(_('Cancel'))
+            self.send_button.set_label(_('Cancel'))
+            self.send_button.set_tooltip_text(_('Cancel request'))
             self.send_button.remove_css_class('suggested-action')
             self.send_button.add_css_class('destructive-action')
         else:
-            self._send_spinner.stop()
-            self._send_spinner.set_visible(False)
-            self._send_label.set_text(_('Send'))
+            self.send_button.set_label(_('Send'))
+            self.send_button.set_tooltip_text(_('Send request (Ctrl+Enter)'))
             self.send_button.remove_css_class('destructive-action')
             self.send_button.add_css_class('suggested-action')
 

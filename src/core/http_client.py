@@ -17,10 +17,11 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""UI-independent asynchronous HTTP execution engine built on httpx."""
+"""UI-independent async HTTP execution engine with a single owned event loop."""
 
 import asyncio
-from dataclasses import dataclass
+from concurrent.futures import Future
+from dataclasses import dataclass, field
 import logging
 import os
 import tempfile
@@ -38,7 +39,7 @@ except ImportError:  # pragma: no cover - exercised in environments without http
     httpx = None  # type: ignore[assignment]
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
-SPILL_THRESHOLD_BYTES = 10 * 1024 * 1024  # 10 MB: stream larger bodies to temp file
+SPILL_THRESHOLD_BYTES = 10 * 1024 * 1024  # 10 MB: spill larger bodies to temp file
 
 
 @dataclass
@@ -55,13 +56,10 @@ class ResponseData:
     size_bytes: int
     url: str
     http_version: str = ''
+    encoding: str = 'utf-8'
     redirect_count: int = 0
-    redirect_urls: list[str] = None  # type: ignore[assignment]
+    redirect_urls: list[str] = field(default_factory=list)
     temp_file_path: str = ''
-
-    def __post_init__(self):
-        if self.redirect_urls is None:
-            self.redirect_urls = []
 
 
 class RequestError(Exception):
@@ -75,13 +73,20 @@ class RequestError(Exception):
 
 
 class CancellationToken:
-    """Thread-safe cancellation token for in-flight HTTP requests."""
+    """Thread-safe cancellation token tied to a single request's future/task."""
 
     def __init__(self):
         self._event = threading.Event()
+        self._future: Future[Any] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[Any] | None = None
         self._lock = threading.Lock()
+
+    def attach_future(self, future: Future[Any]):
+        with self._lock:
+            self._future = future
+            if self._event.is_set():
+                future.cancel()
 
     def attach_task(self, loop: asyncio.AbstractEventLoop, task: asyncio.Task[Any]):
         with self._lock:
@@ -91,9 +96,11 @@ class CancellationToken:
                 loop.call_soon_threadsafe(task.cancel)
 
     def cancel(self):
-        """Request cancellation of the attached async operation."""
+        """Request cancellation of only this token's operation."""
         with self._lock:
             self._event.set()
+            if self._future is not None and not self._future.done():
+                self._future.cancel()
             if self._loop is not None and self._task is not None and not self._task.done():
                 self._loop.call_soon_threadsafe(self._task.cancel)
 
@@ -102,7 +109,6 @@ class CancellationToken:
 
 
 def _parse_key_value_lines(raw_body: str) -> list[tuple[str, str]]:
-    """Parse newline-delimited key=value pairs for form/multipart bodies."""
     pairs: list[tuple[str, str]] = []
     for line in raw_body.splitlines():
         stripped = line.strip()
@@ -115,7 +121,7 @@ def _parse_key_value_lines(raw_body: str) -> list[tuple[str, str]]:
 
 
 def prepare_request_kwargs(config: RequestConfig) -> dict[str, Any]:
-    """Translate a RequestConfig into keyword arguments for httpx.AsyncClient.request."""
+    """Translate a RequestConfig into keyword arguments for httpx.AsyncClient.stream."""
     url = build_url_with_params(config.url, config.params)
     headers = build_headers_dict(config.headers)
 
@@ -133,7 +139,7 @@ def prepare_request_kwargs(config: RequestConfig) -> dict[str, Any]:
         for key, value in _parse_key_value_lines(config.body):
             if value.startswith('@') and len(value) > 1:
                 file_path = value[1:]
-                files_fields[key] = (file_path.split('/')[-1], open(file_path, 'rb'))
+                files_fields[key] = (os.path.basename(file_path), open(file_path, 'rb'))
             else:
                 data_fields[key] = value
         if data_fields:
@@ -185,7 +191,6 @@ def classify_connect_error(exc: Exception) -> RequestError:
 
 
 def _decode_body(body_bytes: bytes, encoding: str | None) -> str:
-    """Decode response bytes safely without raising UnicodeDecodeError."""
     chosen = encoding or 'utf-8'
     try:
         return body_bytes.decode(chosen)
@@ -194,40 +199,87 @@ def _decode_body(body_bytes: bytes, encoding: str | None) -> str:
 
 
 class HttpClient:
-    """Asynchronous HTTP client powered by httpx with connection reuse and streaming."""
+    """Async HTTP client owning one dedicated background event loop.
+
+    All background requests execute concurrently on that single loop so shared
+    httpx.AsyncClient connection pools are never accessed from a closed loop.
+    """
 
     def __init__(self, transport: Any = None, default_timeout: float = DEFAULT_TIMEOUT_SECONDS):
         self._transport = transport
         self.default_timeout = default_timeout
-        self._shared_client: Any = None
-        self._shared_follow_redirects: bool | None = None
+
+        # Owned background loop state
+        self._loop_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
+        self._loop_ready = threading.Event()
+        self._clients: dict[bool, Any] = {}  # keyed by follow_redirects
+        self._closing = False
 
     @staticmethod
     def is_available() -> bool:
-        """Return True if httpx is installed and importable."""
         return httpx is not None
 
-    async def _get_or_create_client(self, follow_redirects: bool) -> Any:
-        if (
-            self._shared_client is None
-            or self._shared_client.is_closed
-            or self._shared_follow_redirects != follow_redirects
-        ):
-            if self._shared_client is not None and not self._shared_client.is_closed:
-                await self._shared_client.aclose()
-            self._shared_client = httpx.AsyncClient(
-                transport=self._transport,
-                follow_redirects=follow_redirects,
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._loop_lock:
+            if self._closing:
+                raise RequestError(error_type='cancelled', message='HTTP client is shutting down.')
+            if self._loop is not None and self._loop.is_running():
+                return self._loop
+
+            self._loop_ready.clear()
+
+            def run_loop():
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                self._loop = loop
+                self._loop_ready.set()
+                try:
+                    loop.run_forever()
+                finally:
+                    # Cancel any remaining tasks before closing the loop
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                    loop.close()
+                    self._loop = None
+
+            self._loop_thread = threading.Thread(
+                target=run_loop,
+                daemon=True,
+                name='reqlab-http-loop',
             )
-            self._shared_follow_redirects = follow_redirects
-        return self._shared_client
+            self._loop_thread.start()
+
+        self._loop_ready.wait(timeout=5.0)
+        if self._loop is None:
+            raise RequestError(error_type='unknown', message='Failed to start HTTP event loop.')
+        return self._loop
+
+    async def _get_client(self, follow_redirects: bool) -> Any:
+        # Only reuse persistent clients when executing on our dedicated loop.
+        running_loop = asyncio.get_running_loop()
+        if self._loop is not None and running_loop is self._loop:
+            client = self._clients.get(follow_redirects)
+            if client is None or client.is_closed:
+                client = httpx.AsyncClient(
+                    transport=self._transport,
+                    follow_redirects=follow_redirects,
+                )
+                self._clients[follow_redirects] = client
+            return client
+        # Direct asyncio.run(client.send(...)) callers get an ephemeral client bound to their loop.
+        return None
 
     async def _read_stream_with_spill(
         self,
         response: Any,
         cancel_token: CancellationToken | None,
     ) -> tuple[bytes, int, str]:
-        """Stream response body; spill to a temp file when exceeding SPILL_THRESHOLD_BYTES."""
         chunks: list[bytes] = []
         total_size = 0
         temp_path = ''
@@ -260,7 +312,6 @@ class HttpClient:
                 temp_file.close()
 
         if temp_path:
-            # Keep only the first 512 KB in memory for preview; full body lives in temp_path
             with open(temp_path, 'rb') as fh:
                 preview_bytes = fh.read(512 * 1024)
             return preview_bytes, total_size, temp_path
@@ -296,11 +347,20 @@ class HttpClient:
 
         logger.debug('Sending %s %s', req_kwargs['method'], req_kwargs['url'])
 
-        temp_path = ''
+        ephemeral_client = None
         try:
+            shared = await self._get_client(follow_redirects)
+            if shared is None:
+                ephemeral_client = httpx.AsyncClient(
+                    transport=self._transport,
+                    follow_redirects=follow_redirects,
+                )
+                active_client = ephemeral_client
+            else:
+                active_client = shared
+
             async def _execute():
-                client = await self._get_or_create_client(follow_redirects)
-                async with client.stream(**req_kwargs) as response:
+                async with active_client.stream(**req_kwargs) as response:
                     b_bytes, b_size, t_path = await self._read_stream_with_spill(
                         response, cancel_token
                     )
@@ -340,6 +400,8 @@ class HttpClient:
                 details=str(exc),
             ) from exc
         finally:
+            if ephemeral_client is not None:
+                await ephemeral_client.aclose()
             files_arg = req_kwargs.get('files')
             if isinstance(files_arg, dict):
                 for file_tuple in files_arg.values():
@@ -351,7 +413,8 @@ class HttpClient:
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         headers_list = list(response.headers.multi_items())
         content_type = response.headers.get('content-type', '')
-        body_text = _decode_body(body_bytes, response.encoding)
+        encoding = response.encoding or 'utf-8'
+        body_text = _decode_body(body_bytes, encoding)
 
         logger.info(
             'Response %d %s (%d bytes, %.1f ms%s)',
@@ -374,6 +437,7 @@ class HttpClient:
             size_bytes=total_size,
             url=str(response.url),
             http_version=response.http_version,
+            encoding=encoding,
             redirect_count=len(redirect_urls),
             redirect_urls=redirect_urls,
             temp_file_path=temp_path,
@@ -387,40 +451,70 @@ class HttpClient:
         timeout: float | None = None,
         cancel_token: CancellationToken | None = None,
         follow_redirects: bool = True,
-    ) -> threading.Thread:
-        """Execute a request on a background daemon thread without blocking the UI."""
+    ) -> Future[Any] | None:
+        """Schedule a request concurrently on the owned background event loop."""
         token = cancel_token or CancellationToken()
+        try:
+            loop = self._ensure_loop()
+        except RequestError as err:
+            on_error(err)
+            return None
 
-        def worker():
-            async def runner():
-                loop = asyncio.get_running_loop()
-                task = asyncio.create_task(
-                    self.send(
-                        config,
-                        timeout=timeout,
-                        cancel_token=token,
-                        follow_redirects=follow_redirects,
+        future = asyncio.run_coroutine_threadsafe(
+            self.send(
+                config,
+                timeout=timeout,
+                cancel_token=token,
+                follow_redirects=follow_redirects,
+            ),
+            loop,
+        )
+        token.attach_future(future)
+
+        def _done(fut: Future[Any]):
+            if fut.cancelled():
+                on_error(RequestError(error_type='cancelled', message='Request cancelled.'))
+                return
+            exc = fut.exception()
+            if exc is not None:
+                if isinstance(exc, RequestError):
+                    on_error(exc)
+                else:
+                    logger.exception('Unexpected error during HTTP request', exc_info=exc)
+                    on_error(
+                        RequestError(
+                            error_type='unknown',
+                            message=f'Unexpected error: {exc}',
+                            details=str(exc),
+                        )
                     )
-                )
-                token.attach_task(loop, task)
-                return await task
+            else:
+                on_success(fut.result())
+
+        future.add_done_callback(_done)
+        return future
+
+    def close(self):
+        """Cleanly close shared httpx clients, cancel pending tasks, and stop the loop."""
+        with self._loop_lock:
+            self._closing = True
+            loop = self._loop
+            thread = self._loop_thread
+
+        if loop is not None and loop.is_running():
+            async def _shutdown_clients():
+                for client in list(self._clients.values()):
+                    if not client.is_closed:
+                        await client.aclose()
+                self._clients.clear()
 
             try:
-                result = asyncio.run(runner())
-            except RequestError as err:
-                on_error(err)
-            except Exception as exc:  # pragma: no cover - defensive fallback
-                logger.exception('Unexpected error during HTTP request')
-                on_error(
-                    RequestError(
-                        error_type='unknown',
-                        message=f'Unexpected error: {exc}',
-                        details=str(exc),
-                    )
-                )
-            else:
-                on_success(result)
+                fut = asyncio.run_coroutine_threadsafe(_shutdown_clients(), loop)
+                fut.result(timeout=2.0)
+            except Exception as exc:
+                logger.debug('Client shutdown warning: %s', exc)
+            finally:
+                loop.call_soon_threadsafe(loop.stop)
 
-        thread = threading.Thread(target=worker, daemon=True, name='reqlab-http')
-        thread.start()
-        return thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)

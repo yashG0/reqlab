@@ -18,6 +18,24 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Reopen Closed Tab</property>
+            <property name="action-name">win.reopen-tab</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Next Tab</property>
+            <property name="action-name">win.next-tab</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Previous Tab</property>
+            <property name="action-name">win.prev-tab</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Focus URL</property>
             <property name="action-name">win.focus-url</property>
           </object>

@@ -54,6 +54,21 @@
   background-color: alpha(currentColor, 0.14);
 }
 
+/* Thin animated progress bar along top of response pane while sending */
+.response-progress trough,
+.response-progress progress {
+  min-height: 2px;
+  border-radius: 0;
+}
+
+.response-progress trough {
+  background: transparent;
+}
+
+.response-progress progress {
+  background-color: @accent_color;
+}
+
 /* Response metadata (duration, size, content type) */
 .meta-label {
   font-weight: 400;

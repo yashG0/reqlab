@@ -48,5 +48,10 @@
       <summary>Enable code ligatures</summary>
       <description>Render programming ligatures such as != and -&gt; in code views.</description>
     </key>
+    <key name="paned-position" type="i">
+      <default>0</default>
+      <summary>Request/response divider position</summary>
+      <description>Saved pixel position for the vertical request/response split. 0 uses the default 60/40 ratio.</description>
+    </key>
   </schema>
 </schemalist>

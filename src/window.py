@@ -71,6 +71,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.repository = ReqLabRepository()
         self.secrets = SecretService()
         self._tab_state: dict[Adw.TabPage, dict] = {}
+        self._closed_tabs: list[dict] = []
         self._active_env_vars: dict[str, str] = {}
         self._env_options: list[tuple[int | None, str]] = []
         self._updating_env_dropdown = False
@@ -164,6 +165,31 @@ class ReqlabWindow(Adw.ApplicationWindow):
         close_others_action.connect('activate', self._on_close_other_tabs_action)
         self.add_action(close_others_action)
 
+        close_right_action = Gio.SimpleAction.new('close-tabs-right', None)
+        close_right_action.connect('activate', self._on_close_tabs_right_action)
+        self.add_action(close_right_action)
+
+        close_all_action = Gio.SimpleAction.new('close-all-tabs', None)
+        close_all_action.connect('activate', self._on_close_all_tabs_action)
+        self.add_action(close_all_action)
+
+        reopen_tab_action = Gio.SimpleAction.new('reopen-tab', None)
+        reopen_tab_action.connect('activate', self._on_reopen_tab_action)
+        self.add_action(reopen_tab_action)
+
+        next_tab_action = Gio.SimpleAction.new('next-tab', None)
+        next_tab_action.connect('activate', lambda *_: self._cycle_tab(1))
+        self.add_action(next_tab_action)
+
+        prev_tab_action = Gio.SimpleAction.new('prev-tab', None)
+        prev_tab_action.connect('activate', lambda *_: self._cycle_tab(-1))
+        self.add_action(prev_tab_action)
+
+        for idx in range(1, 10):
+            act = Gio.SimpleAction.new(f'select-tab-{idx}', None)
+            act.connect('activate', lambda *_a, i=idx: self._select_tab_index(i - 1))
+            self.add_action(act)
+
         import_curl_action = Gio.SimpleAction.new('import-curl', None)
         import_curl_action.connect('activate', self._on_import_curl_action)
         self.add_action(import_curl_action)
@@ -177,6 +203,11 @@ class ReqlabWindow(Adw.ApplicationWindow):
             app.set_accels_for_action('win.toggle-sidebar', ['F9'])
             app.set_accels_for_action('win.new-tab', ['<control>t'])
             app.set_accels_for_action('win.close-tab', ['<control>w'])
+            app.set_accels_for_action('win.reopen-tab', ['<control><shift>t'])
+            app.set_accels_for_action('win.next-tab', ['<control>Tab'])
+            app.set_accels_for_action('win.prev-tab', ['<control><shift>Tab'])
+            for idx in range(1, 10):
+                app.set_accels_for_action(f'win.select-tab-{idx}', [f'<control>{idx}'])
             app.set_accels_for_action('win.save-request', ['<control>s'])
             app.set_accels_for_action('win.save-request-as', ['<control><shift>s'])
             app.set_accels_for_action('win.send-request', ['<control>Return'])
@@ -242,6 +273,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
         secret_value: str | None = None,
     ) -> tuple[Adw.TabPage, RequestView]:
         view = RequestView()
+        if self.settings is not None:
+            view.set_saved_paned_position(self.settings.get_int('paned-position'))
         view.set_environment_variables(self._active_env_vars)
         if config is not None:
             view.load_request_config(config)
@@ -285,10 +318,23 @@ class ReqlabWindow(Adw.ApplicationWindow):
     def _on_tab_setup_menu(self, _tab_view: Adw.TabView, page: Adw.TabPage | None):
         if page is not None:
             self.request_tab_view.set_selected_page(page)
+        n = self.request_tab_view.get_n_pages()
+        current = self.request_tab_view.get_selected_page()
+        pos = self.request_tab_view.get_page_position(current) if current is not None else 0
+
+        self.lookup_action('close-other-tabs').set_enabled(n > 1)
+        self.lookup_action('close-tabs-right').set_enabled(pos < n - 1)
+        self.lookup_action('reopen-tab').set_enabled(bool(self._closed_tabs))
+
         menu = Gio.Menu()
         menu.append(_('Duplicate Tab'), 'win.duplicate-tab')
-        menu.append(_('Close Other Tabs'), 'win.close-other-tabs')
-        menu.append(_('Close Tab'), 'win.close-tab')
+        menu.append(_('Reopen Closed Tab'), 'win.reopen-tab')
+        section = Gio.Menu()
+        section.append(_('Close Tab'), 'win.close-tab')
+        section.append(_('Close Other Tabs'), 'win.close-other-tabs')
+        section.append(_('Close Tabs to the Right'), 'win.close-tabs-right')
+        section.append(_('Close All Tabs'), 'win.close-all-tabs')
+        menu.append_section(None, section)
         self.request_tab_view.set_menu_model(menu)
 
     def _on_focus_url_action(self, _action, _param):
@@ -348,12 +394,71 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
     def _on_close_tab_page(self, _tab_view: Adw.TabView, page: Adw.TabPage) -> bool:
         state = self._tab_state.pop(page, None)
-        if state is not None and state.get('cancel_token') is not None:
-            state['cancel_token'].cancel()
+        view = page.get_child()
+        if state is not None:
+            if state.get('cancel_token') is not None:
+                state['cancel_token'].cancel()
+            if isinstance(view, RequestView):
+                cfg = view.get_request_config()
+                if cfg.url.strip() or cfg.body.strip() or state.get('saved_request') is not None:
+                    self._closed_tabs.append({
+                        'config': cfg,
+                        'saved': state.get('saved_request'),
+                        'auth_config': view.get_auth_config(include_secrets=True),
+                    })
+                    if len(self._closed_tabs) > 20:
+                        self._closed_tabs.pop(0)
         self.request_tab_view.close_page_finish(page, True)
         if self.request_tab_view.get_n_pages() == 0:
             self._create_request_tab()
         return True
+
+    def _cycle_tab(self, delta: int):
+        n = self.request_tab_view.get_n_pages()
+        if n <= 1:
+            return
+        current = self.request_tab_view.get_selected_page()
+        idx = self.request_tab_view.get_page_position(current) if current is not None else 0
+        target = self.request_tab_view.get_nth_page((idx + delta) % n)
+        self.request_tab_view.set_selected_page(target)
+
+    def _select_tab_index(self, index: int):
+        n = self.request_tab_view.get_n_pages()
+        if 0 <= index < n:
+            self.request_tab_view.set_selected_page(self.request_tab_view.get_nth_page(index))
+            self.sidebar_list.select_row(self.row_requests)
+
+    def _on_reopen_tab_action(self, _action, _param):
+        if not self._closed_tabs:
+            self.show_toast(_('No recently closed tabs to reopen.'))
+            return
+        snapshot = self._closed_tabs.pop()
+        self._create_request_tab(
+            config=snapshot.get('config'),
+            saved=snapshot.get('saved'),
+            auth_config=snapshot.get('auth_config'),
+        )
+        self.sidebar_list.select_row(self.row_requests)
+
+    def _on_close_tabs_right_action(self, _action, _param):
+        current = self.request_tab_view.get_selected_page()
+        if current is None:
+            return
+        pos = self.request_tab_view.get_page_position(current)
+        to_close = [
+            self.request_tab_view.get_nth_page(i)
+            for i in range(pos + 1, self.request_tab_view.get_n_pages())
+        ]
+        for page in to_close:
+            self.request_tab_view.close_page(page)
+
+    def _on_close_all_tabs_action(self, _action, _param):
+        to_close = [
+            self.request_tab_view.get_nth_page(i)
+            for i in range(self.request_tab_view.get_n_pages())
+        ]
+        for page in to_close:
+            self.request_tab_view.close_page(page)
 
     def _on_selected_tab_changed(self, _tab_view, _pspec):
         self._update_header_subtitle()
@@ -452,6 +557,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 'sidebar-visible',
                 self.split_view.get_show_sidebar(),
             )
+            _page, view = self._get_active_tab()
+            if view is not None:
+                self.settings.set_int('paned-position', view.get_paned_position())
+        self.http_client.close()
         self.repository.close()
         return False
 

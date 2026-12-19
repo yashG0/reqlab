@@ -29,6 +29,31 @@
   </branding>
 
   <releases>
+    <release version="2.0.0" date="2026-12-19">
+      <description translate="no">
+        <p>ReqLab 2.0.0 — Rock-solid async lifecycle, Cookies tab, and full multi-tab UX.</p>
+        <ul>
+          <li>Fixed 'Event loop is closed' by owning a single persistent background event loop in HttpClient.</li>
+          <li>Isolated per-tab cancellation and clean shutdown during active requests.</li>
+          <li>Added auto-shown Cookies tab (Set-Cookie parser), encoding info, and contextual response overflow menu.</li>
+          <li>Added Close Tabs to the Right, Close All Tabs, Reopen Closed Tab (Ctrl+Shift+T), Ctrl+Tab / Ctrl+Shift+Tab, and Ctrl+1–9.</li>
+          <li>Context menu sensitivity adapts to tab position and closed-tab history.</li>
+          <li>Added lifecycle, concurrency, cancellation, shutdown, HTTP 404/500, and cookie parsing tests.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.9.0" date="2026-12-19">
+      <description translate="no">
+        <p>Request workspace visual refinement release.</p>
+        <ul>
+          <li>Compact, calm empty response state with restrained 36 px symbolic icon.</li>
+          <li>Linked Find / Copy / Save action group in the response toolbar.</li>
+          <li>Compact inline empty hint for Params and Headers (no oversized empty boxes).</li>
+          <li>Horizontally scrollable request tabs for narrow window widths.</li>
+          <li>Persistent vertical request/response divider position via GSettings.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.8.0" date="2026-12-19">
       <description translate="no">
         <p>Performance engineering release with benchmark harness and SQLite/HTTP optimizations.</p>
