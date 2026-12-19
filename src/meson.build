@@ -36,6 +36,7 @@ install_data(reqlab_sources, install_dir: moduledir)
 
 reqlab_core_sources = [
   'core/__init__.py',
+  'core/assertions.py',
   'core/http_client.py',
   'core/request_builder.py',
   'core/response_parser.py',
@@ -55,6 +56,7 @@ install_data(reqlab_database_sources, install_dir: moduledir / 'database')
 
 reqlab_services_sources = [
   'services/__init__.py',
+  'services/export_service.py',
   'services/secret_service.py',
 ]
 

@@ -91,25 +91,53 @@ class CancellationToken:
         return self._event.is_set()
 
 
+def _parse_key_value_lines(raw_body: str) -> list[tuple[str, str]]:
+    """Parse newline-delimited key=value pairs for form/multipart bodies."""
+    pairs: list[tuple[str, str]] = []
+    for line in raw_body.splitlines():
+        stripped = line.strip()
+        if not stripped or '=' not in stripped:
+            continue
+        key, value = stripped.split('=', 1)
+        if key.strip():
+            pairs.append((key.strip(), value.strip()))
+    return pairs
+
+
 def prepare_request_kwargs(config: RequestConfig) -> dict[str, Any]:
     """Translate a RequestConfig into keyword arguments for httpx.AsyncClient.request."""
     url = build_url_with_params(config.url, config.params)
     headers = build_headers_dict(config.headers)
 
-    content: bytes | None = None
-    if config.body_mode != 'none' and config.body:
-        content = config.body.encode('utf-8')
+    kwargs: dict[str, Any] = {
+        'method': config.method,
+        'url': url,
+        'headers': headers,
+    }
+
+    if config.body_mode == 'form' and config.body:
+        kwargs['data'] = dict(_parse_key_value_lines(config.body))
+    elif config.body_mode == 'multipart' and config.body:
+        data_fields: dict[str, str] = {}
+        files_fields: dict[str, Any] = {}
+        for key, value in _parse_key_value_lines(config.body):
+            if value.startswith('@') and len(value) > 1:
+                file_path = value[1:]
+                files_fields[key] = (file_path.split('/')[-1], open(file_path, 'rb'))
+            else:
+                data_fields[key] = value
+        if data_fields:
+            kwargs['data'] = data_fields
+        if files_fields:
+            kwargs['files'] = files_fields
+    elif config.body_mode != 'none' and config.body:
+        kwargs['content'] = config.body.encode('utf-8')
         if config.body_mode == 'json':
             has_content_type = any(k.lower() == 'content-type' for k in headers)
             if not has_content_type:
                 headers['Content-Type'] = 'application/json'
 
-    return {
-        'method': config.method,
-        'url': url,
-        'headers': headers,
-        'content': content,
-    }
+    return kwargs
 
 
 def classify_connect_error(exc: Exception) -> RequestError:
@@ -217,6 +245,14 @@ class HttpClient:
                 message=f'HTTP error: {exc}',
                 details=str(exc),
             ) from exc
+        finally:
+            files_arg = req_kwargs.get('files')
+            if isinstance(files_arg, dict):
+                for file_tuple in files_arg.values():
+                    if isinstance(file_tuple, tuple) and len(file_tuple) >= 2:
+                        handle = file_tuple[1]
+                        if hasattr(handle, 'close'):
+                            handle.close()
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         body_bytes = response.content

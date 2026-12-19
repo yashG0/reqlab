@@ -41,7 +41,7 @@ from .response_view import ResponseView
 logger = logging.getLogger('reqlab.request_view')
 
 METHOD_CSS_CLASSES = tuple(f'method-{m.lower()}' for m in HTTP_METHODS)
-BODY_MODE_LABELS = (_('None'), _('JSON'), _('Raw'))
+BODY_MODE_LABELS = (_('None'), _('JSON'), _('Raw'), _('Form (URL-encoded)'), _('Multipart'))
 AUTH_TYPE_LABELS = (_('None'), _('Bearer Token'), _('Basic Auth'), _('API Key'))
 API_KEY_LOC_LABELS = (_('Header'), _('Query Parameter'))
 

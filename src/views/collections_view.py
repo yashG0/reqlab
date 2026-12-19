@@ -21,10 +21,12 @@
 
 from gettext import gettext as _
 
-from gi.repository import Adw, GLib, GObject, Gtk
+from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
+from ..core.request_builder import KeyValueEntry
 from ..database.models import Collection, SavedRequest
 from ..database.repository import ReqLabRepository
+from ..services.export_service import export_collection_json, import_collection_json
 
 
 class CollectionsView(Gtk.Box):
@@ -78,6 +80,14 @@ class CollectionsView(Gtk.Box):
         title.add_css_class('heading')
         title.set_hexpand(True)
         bar.append(title)
+
+        import_btn = Gtk.Button(label=_('Import'))
+        import_btn.connect('clicked', lambda *_: self._on_import_clicked())
+        bar.append(import_btn)
+
+        export_btn = Gtk.Button(label=_('Export'))
+        export_btn.connect('clicked', lambda *_: self._on_export_clicked())
+        bar.append(export_btn)
 
         new_btn = Gtk.Button()
         new_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -305,3 +315,87 @@ class CollectionsView(Gtk.Box):
 
         dialog.connect('response', on_response)
         dialog.present(self.get_root())
+
+    def _on_import_clicked(self):
+        dialog = Gtk.FileDialog(title=_('Import Collections JSON'))
+        root = self.get_root()
+        window = root if isinstance(root, Gtk.Window) else None
+        dialog.open(window, None, self._on_import_finish)
+
+    def _on_import_finish(self, dialog: Gtk.FileDialog, result: Gio.AsyncResult):
+        try:
+            gfile = dialog.open_finish(result)
+        except GLib.Error:
+            return
+        path = gfile.get_path()
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as fh:
+                col_names, req_dicts = import_collection_json(fh.read())
+        except Exception as exc:
+            self.emit('toast', _('Import failed: {err}').format(err=exc))
+            return
+
+        name_to_id: dict[str, int] = {c.name: c.id for c in self.repository.list_collections()}
+        for col_name in col_names:
+            if col_name not in name_to_id:
+                created = self.repository.create_collection(col_name)
+                name_to_id[col_name] = created.id
+
+        for item in req_dicts:
+            col_name = item.get('collection_name')
+            col_id = name_to_id.get(col_name) if col_name else None
+            params = [
+                KeyValueEntry(str(p.get('key', '')), str(p.get('value', '')), bool(p.get('enabled', True)))
+                for p in item.get('params', [])
+                if isinstance(p, dict)
+            ]
+            headers = [
+                KeyValueEntry(str(h.get('key', '')), str(h.get('value', '')), bool(h.get('enabled', True)))
+                for h in item.get('headers', [])
+                if isinstance(h, dict)
+            ]
+            self.repository.save_request(
+                SavedRequest(
+                    id=None,
+                    collection_id=col_id,
+                    name=str(item.get('name', 'Imported Request')),
+                    method=str(item.get('method', 'GET')),
+                    url=str(item.get('url', '')),
+                    params=params,
+                    headers=headers,
+                    body_mode=str(item.get('body_mode', 'none')),
+                    body=str(item.get('body', '')),
+                )
+            )
+
+        self.refresh()
+        self.emit('toast', _('Imported {count} requests.').format(count=len(req_dicts)))
+
+    def _on_export_clicked(self):
+        dialog = Gtk.FileDialog(title=_('Export Collections JSON'))
+        dialog.set_initial_name('reqlab-collections.json')
+        root = self.get_root()
+        window = root if isinstance(root, Gtk.Window) else None
+        dialog.save(window, None, self._on_export_finish)
+
+    def _on_export_finish(self, dialog: Gtk.FileDialog, result: Gio.AsyncResult):
+        try:
+            gfile = dialog.save_finish(result)
+        except GLib.Error:
+            return
+        path = gfile.get_path()
+        if not path:
+            return
+        payload = export_collection_json(
+            self.repository.list_collections(),
+            self.repository.list_requests(),
+        )
+        try:
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write(payload)
+        except OSError as exc:
+            self.emit('toast', _('Export failed: {err}').format(err=exc))
+            return
+        self.emit('toast', _('Collections exported.'))

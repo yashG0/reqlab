@@ -33,7 +33,7 @@ HTTP_METHODS = (
     'OPTIONS',
 )
 
-BODY_MODES = ('none', 'json', 'raw')
+BODY_MODES = ('none', 'json', 'raw', 'form', 'multipart')
 
 
 @dataclass

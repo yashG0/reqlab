@@ -250,6 +250,16 @@
 
   <menu id="primary_menu">
     <section>
+      <item>
+        <attribute name="label" translatable="yes">_Import cURL…</attribute>
+        <attribute name="action">win.import-curl</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Copy Request as cURL</attribute>
+        <attribute name="action">win.export-curl</attribute>
+      </item>
+    </section>
+    <section>
       <submenu>
         <attribute name="label" translatable="yes">_Theme</attribute>
         <item>

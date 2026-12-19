@@ -21,13 +21,14 @@ import logging
 from gettext import gettext as _
 import uuid
 
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .core.http_client import CancellationToken, HttpClient, RequestError, ResponseData
 from .core.request_builder import RequestConfig
 from .core.variables import apply_auth_to_config, resolve_request_config
 from .database.models import HistoryEntry, SavedRequest
 from .database.repository import ReqLabRepository
+from .services.export_service import export_request_to_curl, parse_curl
 from .services.secret_service import SecretService
 from .views.collections_view import CollectionsView
 from .views.environments_view import EnvironmentsView
@@ -111,6 +112,14 @@ class ReqlabWindow(Adw.ApplicationWindow):
         save_action = Gio.SimpleAction.new('save-request', None)
         save_action.connect('activate', lambda *_: self.request_view.request_save())
         self.add_action(save_action)
+
+        import_curl_action = Gio.SimpleAction.new('import-curl', None)
+        import_curl_action.connect('activate', self._on_import_curl_action)
+        self.add_action(import_curl_action)
+
+        export_curl_action = Gio.SimpleAction.new('export-curl', None)
+        export_curl_action.connect('activate', self._on_export_curl_action)
+        self.add_action(export_curl_action)
 
         app = self.get_application()
         if app is not None:
@@ -390,6 +399,59 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.request_view.load_request_config(entry.to_request_config())
         self.request_view.load_auth_config(entry.auth_config, secret_value=None)
         self.sidebar_list.select_row(self.row_requests)
+
+    def _on_import_curl_action(self, _action, _param):
+        dialog = Adw.AlertDialog(
+            heading=_('Import cURL Command'),
+            body=_('Paste a cURL command to populate the request builder.'),
+        )
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_min_content_height(100)
+        scrolled.add_css_class('card')
+
+        text_view = Gtk.TextView()
+        text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        text_view.set_top_margin(6)
+        text_view.set_bottom_margin(6)
+        text_view.set_left_margin(6)
+        text_view.set_right_margin(6)
+        text_view.add_css_class('body-editor')
+        buf = text_view.get_buffer()
+        scrolled.set_child(text_view)
+
+        dialog.set_extra_child(scrolled)
+        dialog.add_response('cancel', _('Cancel'))
+        dialog.add_response('import', _('Import'))
+        dialog.set_response_appearance('import', Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response('import')
+        dialog.set_close_response('cancel')
+
+        def on_response(_dlg, response):
+            if response != 'import':
+                return
+            raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            try:
+                config = parse_curl(raw)
+            except ValueError as exc:
+                self.show_toast(_('Import failed: {err}').format(err=exc))
+                return
+            self.request_view.load_request_config(config)
+            self.sidebar_list.select_row(self.row_requests)
+            self.show_toast(_('Imported {method} request from cURL.').format(method=config.method))
+
+        dialog.connect('response', on_response)
+        dialog.present(self)
+
+    def _on_export_curl_action(self, _action, _param):
+        config = self.request_view.get_request_config()
+        if not config.url.strip():
+            self.show_toast(_('Enter a URL before copying as cURL.'))
+            return
+        cmd = export_request_to_curl(config)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(cmd)
+            self.show_toast(_('cURL command copied to clipboard.'))
 
     def show_toast(self, message):
         """Display a native Libadwaita toast notification."""
