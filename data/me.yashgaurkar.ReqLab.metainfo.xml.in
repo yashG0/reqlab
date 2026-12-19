@@ -29,6 +29,19 @@
   </branding>
 
   <releases>
+    <release version="1.1.0" date="2026-12-19">
+      <description translate="no">
+        <p>Focused REST API workflow improvements.</p>
+        <ul>
+          <li>Multiple request tabs (AdwTabView/AdwTabBar) with Ctrl+T and Ctrl+W.</li>
+          <li>GtkSourceView 5 syntax highlighting for JSON, HTML, and XML with light/dark scheme syncing.</li>
+          <li>Assertions UI tab with live pass/fail status badges.</li>
+          <li>Request chaining via the Extract tab (JSON path and header extraction into environment variables).</li>
+          <li>Update saved requests in place with Ctrl+S and Save As with Ctrl+Shift+S.</li>
+          <li>AppImage build script with 256x256 PNG icon and compiled GSettings schemas.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-19">
       <description translate="no">
         <p>First stable release of ReqLab.</p>

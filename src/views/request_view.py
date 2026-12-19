@@ -26,6 +26,7 @@ from gettext import gettext as _
 from gi.repository import Adw, GObject, Gtk
 
 from ..core.assertions import ASSERTION_OPERATORS, ASSERTION_TARGETS, AssertionResult, AssertionRule
+from ..core.chaining import EXTRACTION_SOURCES, ExtractionRule
 from ..core.http_client import ResponseData
 from ..core.request_builder import (
     BODY_MODES,
@@ -36,6 +37,7 @@ from ..core.request_builder import (
     validate_request,
 )
 from ..core.variables import API_KEY_LOCATIONS, AUTH_TYPES, substitute_variables
+from .code_view import create_code_view, set_code_language
 from .key_value_editor import KeyValueEditor
 from .response_view import ResponseView
 
@@ -62,6 +64,7 @@ class RequestView(Gtk.Box):
         self._is_sending = False
         self._environment_variables: dict[str, str] = {}
         self._assertion_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.DropDown, Gtk.Entry]] = []
+        self._extraction_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.Entry]] = []
 
         self._build_error_banner()
         self._build_request_bar()
@@ -187,6 +190,11 @@ class RequestView(Gtk.Box):
         assertions_page = self.config_stack.add_titled(assertions_page_widget, 'assertions', _('Assertions'))
         assertions_page.set_icon_name('emblem-ok-symbolic')
 
+        # Extract tab (request chaining)
+        extract_page_widget = self._build_extract_tab()
+        extract_page = self.config_stack.add_titled(extract_page_widget, 'extract', _('Extract'))
+        extract_page.set_icon_name('edit-find-replace-symbolic')
+
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.config_stack)
         switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
@@ -249,14 +257,7 @@ class RequestView(Gtk.Box):
         self.body_scrolled.set_vexpand(True)
         self.body_scrolled.add_css_class('card')
 
-        self.body_text_view = Gtk.TextView()
-        self.body_text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.body_text_view.set_top_margin(8)
-        self.body_text_view.set_bottom_margin(8)
-        self.body_text_view.set_left_margin(8)
-        self.body_text_view.set_right_margin(8)
-        self.body_text_view.add_css_class('body-editor')
-        self.body_buffer = self.body_text_view.get_buffer()
+        self.body_text_view, self.body_buffer = create_code_view(editable=True, language=None)
         self.body_buffer.connect('changed', lambda *_: self._on_input_changed())
         self.body_scrolled.set_child(self.body_text_view)
         box.append(self.body_scrolled)
@@ -447,6 +448,100 @@ class RequestView(Gtk.Box):
             )
         return rules
 
+    def _build_extract_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        add_btn = Gtk.Button()
+        add_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        add_content.append(Gtk.Image.new_from_icon_name('list-add-symbolic'))
+        add_content.append(Gtk.Label(label=_('Add Extractor')))
+        add_btn.set_child(add_content)
+        add_btn.connect('clicked', lambda *_: self.add_extraction_row())
+        toolbar.append(add_btn)
+        box.append(toolbar)
+
+        self._extract_list = Gtk.ListBox()
+        self._extract_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._extract_list.add_css_class('boxed-list')
+
+        placeholder = Gtk.Label(
+            label=_('No extractors yet. Save response values into the active environment.')
+        )
+        placeholder.add_css_class('dim-label')
+        placeholder.set_margin_top(24)
+        placeholder.set_margin_bottom(24)
+        self._extract_list.set_placeholder(placeholder)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_vexpand(True)
+        scrolled.set_child(self._extract_list)
+        box.append(scrolled)
+        return box
+
+    def add_extraction_row(self, rule: ExtractionRule | None = None):
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row_box.set_margin_top(4)
+        row_box.set_margin_bottom(4)
+        row_box.set_margin_start(6)
+        row_box.set_margin_end(6)
+
+        source_dd = Gtk.DropDown(model=Gtk.StringList.new(list(EXTRACTION_SOURCES)))
+        source_dd.set_selected(
+            EXTRACTION_SOURCES.index(rule.source) if rule and rule.source in EXTRACTION_SOURCES else 0
+        )
+        row_box.append(source_dd)
+
+        field_entry = Gtk.Entry(placeholder_text=_('JSON path or header (e.g. data.token)'))
+        field_entry.set_hexpand(True)
+        if rule:
+            field_entry.set_text(rule.field_name)
+        row_box.append(field_entry)
+
+        row_box.append(Gtk.Label(label='→'))
+
+        var_entry = Gtk.Entry(placeholder_text=_('Variable name (e.g. auth_token)'))
+        var_entry.set_hexpand(True)
+        if rule:
+            var_entry.set_text(rule.variable_name)
+        row_box.append(var_entry)
+
+        list_row = Gtk.ListBoxRow()
+        list_row.set_activatable(False)
+        list_row.set_child(row_box)
+
+        record = (list_row, source_dd, field_entry, var_entry)
+
+        remove_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
+        remove_btn.add_css_class('flat')
+        remove_btn.set_tooltip_text(_('Remove extractor'))
+        remove_btn.connect('clicked', lambda *_: self._remove_extraction_row(record, list_row))
+        row_box.append(remove_btn)
+
+        self._extraction_rows.append(record)
+        self._extract_list.append(list_row)
+
+    def _remove_extraction_row(self, record, list_row: Gtk.ListBoxRow):
+        if record in self._extraction_rows:
+            self._extraction_rows.remove(record)
+        self._extract_list.remove(list_row)
+
+    def get_extraction_rules(self) -> list[ExtractionRule]:
+        """Return all configured variable extraction rules."""
+        rules: list[ExtractionRule] = []
+        for _row, source_dd, field_entry, var_entry in self._extraction_rows:
+            source = EXTRACTION_SOURCES[source_dd.get_selected()]
+            field_name = field_entry.get_text().strip()
+            var_name = var_entry.get_text().strip()
+            if field_name and var_name:
+                rules.append(ExtractionRule(source=source, field_name=field_name, variable_name=var_name))
+        return rules
+
     def _update_auth_ui(self):
         auth_type = self.get_auth_type()
         self.auth_none_label.set_visible(auth_type == 'none')
@@ -541,6 +636,7 @@ class RequestView(Gtk.Box):
         self.body_empty_label.set_visible(not has_body)
         self.body_scrolled.set_visible(has_body)
         self.format_json_btn.set_visible(mode == 'json')
+        set_code_language(self.body_buffer, 'json' if mode == 'json' else None)
         self.clear_error()
 
     def _update_url_preview(self):

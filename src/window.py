@@ -24,6 +24,7 @@ import uuid
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .core.assertions import evaluate_assertions
+from .core.chaining import extract_variables
 from .core.http_client import CancellationToken, HttpClient, RequestError, ResponseData
 from .core.request_builder import RequestConfig
 from .core.variables import apply_auth_to_config, resolve_request_config
@@ -56,7 +57,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
     header_title = Gtk.Template.Child()
     env_dropdown = Gtk.Template.Child()
     content_stack = Gtk.Template.Child()
-    request_container = Gtk.Template.Child()
+    request_tab_view = Gtk.Template.Child()
     collections_container = Gtk.Template.Child()
     history_container = Gtk.Template.Child()
     environments_container = Gtk.Template.Child()
@@ -68,18 +69,13 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.http_client = HttpClient()
         self.repository = ReqLabRepository()
         self.secrets = SecretService()
-        self._active_cancel_token: CancellationToken | None = None
-        self._active_request_id = 0
-        self._current_saved_request: SavedRequest | None = None
+        self._tab_state: dict[Adw.TabPage, dict] = {}
+        self._active_env_vars: dict[str, str] = {}
         self._env_options: list[tuple[int | None, str]] = []
         self._updating_env_dropdown = False
 
-        self.request_view = RequestView()
-        self.request_view.connect('send-requested', self._on_send_requested)
-        self.request_view.connect('cancel-requested', self._on_cancel_requested)
-        self.request_view.connect('save-requested', self._on_save_requested)
-        self.request_view.connect('toast', lambda _v, msg: self.show_toast(msg))
-        self.request_container.set_child(self.request_view)
+        self.request_tab_view.connect('notify::selected-page', self._on_selected_tab_changed)
+        self.request_tab_view.connect('close-page', self._on_close_tab_page)
 
         self.collections_view = CollectionsView(self.repository)
         self.collections_view.connect('open-request', self._on_open_saved_request)
@@ -99,6 +95,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.env_dropdown.connect('notify::selected', self._on_env_dropdown_selected)
         self._refresh_env_dropdown()
 
+        # Open the initial blank request tab
+        self._create_request_tab()
+
         self._setup_actions()
         self._restore_window_state()
 
@@ -111,16 +110,24 @@ class ReqlabWindow(Adw.ApplicationWindow):
         toggle_action.connect('activate', self._on_toggle_sidebar)
         self.add_action(toggle_action)
 
+        new_tab_action = Gio.SimpleAction.new('new-tab', None)
+        new_tab_action.connect('activate', self._on_new_tab_action)
+        self.add_action(new_tab_action)
+
+        close_tab_action = Gio.SimpleAction.new('close-tab', None)
+        close_tab_action.connect('activate', self._on_close_tab_action)
+        self.add_action(close_tab_action)
+
         save_action = Gio.SimpleAction.new('save-request', None)
-        save_action.connect('activate', lambda *_: self.request_view.request_save())
+        save_action.connect('activate', self._on_save_action)
         self.add_action(save_action)
 
         save_as_action = Gio.SimpleAction.new('save-request-as', None)
-        save_as_action.connect('activate', lambda *_: self._prompt_save_dialog(self.request_view.get_request_config()))
+        save_as_action.connect('activate', self._on_save_as_action)
         self.add_action(save_as_action)
 
         send_action = Gio.SimpleAction.new('send-request', None)
-        send_action.connect('activate', lambda *_: self.request_view._on_send_clicked())
+        send_action.connect('activate', self._on_send_action)
         self.add_action(send_action)
 
         import_curl_action = Gio.SimpleAction.new('import-curl', None)
@@ -134,6 +141,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
         app = self.get_application()
         if app is not None:
             app.set_accels_for_action('win.toggle-sidebar', ['F9'])
+            app.set_accels_for_action('win.new-tab', ['<control>t'])
+            app.set_accels_for_action('win.close-tab', ['<control>w'])
             app.set_accels_for_action('win.save-request', ['<control>s'])
             app.set_accels_for_action('win.save-request-as', ['<control><shift>s'])
             app.set_accels_for_action('win.send-request', ['<control>Return'])
@@ -161,6 +170,97 @@ class ReqlabWindow(Adw.ApplicationWindow):
         )
         self.split_view.set_show_sidebar(self.settings.get_boolean('sidebar-visible'))
 
+    # --- Tab management ---
+
+    def _create_request_tab(
+        self,
+        title: str | None = None,
+        config: RequestConfig | None = None,
+        saved: SavedRequest | None = None,
+        auth_config: dict | None = None,
+        secret_value: str | None = None,
+    ) -> tuple[Adw.TabPage, RequestView]:
+        view = RequestView()
+        view.set_environment_variables(self._active_env_vars)
+        if config is not None:
+            view.load_request_config(config)
+        if auth_config is not None:
+            view.load_auth_config(auth_config, secret_value=secret_value)
+
+        page = self.request_tab_view.append(view)
+        tab_title = title or (saved.name if saved is not None else _('New Request'))
+        page.set_title(tab_title)
+
+        self._tab_state[page] = {
+            'saved_request': saved,
+            'cancel_token': None,
+            'request_id': 0,
+        }
+
+        view.connect('send-requested', lambda v, cfg, p=page: self._on_send_requested(p, v, cfg))
+        view.connect('cancel-requested', lambda _v, p=page: self._on_cancel_requested(p))
+        view.connect('save-requested', lambda v, cfg, p=page: self._on_save_requested(p, v, cfg))
+        view.connect('toast', lambda _v, msg: self.show_toast(msg))
+
+        self.request_tab_view.set_selected_page(page)
+        self._update_header_subtitle()
+        return page, view
+
+    def _get_active_tab(self) -> tuple[Adw.TabPage | None, RequestView | None]:
+        page = self.request_tab_view.get_selected_page()
+        if page is None:
+            return None, None
+        child = page.get_child()
+        return page, child if isinstance(child, RequestView) else None
+
+    def _on_new_tab_action(self, _action, _param):
+        self._create_request_tab()
+        self.sidebar_list.select_row(self.row_requests)
+
+    def _on_close_tab_action(self, _action, _param):
+        page = self.request_tab_view.get_selected_page()
+        if page is not None:
+            self.request_tab_view.close_page(page)
+
+    def _on_close_tab_page(self, _tab_view: Adw.TabView, page: Adw.TabPage) -> bool:
+        state = self._tab_state.pop(page, None)
+        if state is not None and state.get('cancel_token') is not None:
+            state['cancel_token'].cancel()
+        self.request_tab_view.close_page_finish(page, True)
+        if self.request_tab_view.get_n_pages() == 0:
+            self._create_request_tab()
+        return True
+
+    def _on_selected_tab_changed(self, _tab_view, _pspec):
+        self._update_header_subtitle()
+
+    def _update_header_subtitle(self):
+        row = self.sidebar_list.get_selected_row()
+        if row is None or row.get_name() != 'requests':
+            self.header_title.set_subtitle('')
+            return
+        page, _view = self._get_active_tab()
+        state = self._tab_state.get(page) if page is not None else None
+        saved = state.get('saved_request') if state else None
+        self.header_title.set_subtitle(saved.name if saved is not None else '')
+
+    def _on_save_action(self, _action, _param):
+        _page, view = self._get_active_tab()
+        if view is not None:
+            view.request_save()
+
+    def _on_save_as_action(self, _action, _param):
+        page, view = self._get_active_tab()
+        if page is not None and view is not None:
+            self._prompt_save_dialog(page, view, view.get_request_config())
+
+    def _on_send_action(self, _action, _param):
+        _page, view = self._get_active_tab()
+        if view is not None:
+            view._on_send_clicked()
+
+    # --- Environments ---
+
     def _refresh_env_dropdown(self):
         self._updating_env_dropdown = True
         try:
@@ -178,9 +278,17 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 Gtk.StringList.new([label for _, label in self._env_options])
             )
             self.env_dropdown.set_selected(active_idx)
-            self.request_view.set_environment_variables(active_vars)
+            self._broadcast_env_vars(active_vars)
         finally:
             self._updating_env_dropdown = False
+
+    def _broadcast_env_vars(self, variables: dict[str, str]):
+        self._active_env_vars = dict(variables)
+        for i in range(self.request_tab_view.get_n_pages()):
+            page = self.request_tab_view.get_nth_page(i)
+            child = page.get_child()
+            if isinstance(child, RequestView):
+                child.set_environment_variables(self._active_env_vars)
 
     def _on_env_dropdown_selected(self, dropdown: Gtk.DropDown, _pspec):
         if self._updating_env_dropdown:
@@ -190,9 +298,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
             env_id = self._env_options[idx][0]
             self.repository.set_active_environment(env_id)
             active_env = self.repository.get_active_environment()
-            self.request_view.set_environment_variables(
-                {} if active_env is None else active_env.variables
-            )
+            self._broadcast_env_vars({} if active_env is None else active_env.variables)
             self.environments_view.refresh()
 
     def _on_close_request(self, _window):
@@ -214,10 +320,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if page_name in PAGE_TITLES:
             self.content_stack.set_visible_child_name(page_name)
             self.header_title.set_title(PAGE_TITLES[page_name])
-            if page_name == 'requests' and self._current_saved_request is not None:
-                self.header_title.set_subtitle(self._current_saved_request.name)
-            else:
-                self.header_title.set_subtitle('')
+            self._update_header_subtitle()
             logger.debug('Switched view to: %s', page_name)
             if page_name == 'collections':
                 self.collections_view.refresh()
@@ -228,41 +331,48 @@ class ReqlabWindow(Adw.ApplicationWindow):
             if self.split_view.get_collapsed():
                 self.split_view.set_show_sidebar(False)
 
-    def _resolve_for_send(self, config: RequestConfig) -> tuple[RequestConfig, dict]:
+    # --- HTTP execution ---
+
+    def _resolve_for_send(self, view: RequestView, config: RequestConfig) -> tuple[RequestConfig, dict]:
         active_env = self.repository.get_active_environment()
         variables = {} if active_env is None else active_env.variables
 
         resolved = resolve_request_config(config, variables)
-        auth_with_secrets = self.request_view.get_auth_config(include_secrets=True)
+        auth_with_secrets = view.get_auth_config(include_secrets=True)
         resolved = apply_auth_to_config(
             resolved,
             auth_with_secrets,
             secret_lookup=self.secrets.get_secret,
         )
-        non_secret_auth = self.request_view.get_auth_config(include_secrets=False)
+        non_secret_auth = view.get_auth_config(include_secrets=False)
         return resolved, non_secret_auth
 
-    def _on_send_requested(self, _view, config: RequestConfig):
-        if self._active_cancel_token is not None:
-            self._active_cancel_token.cancel()
+    def _on_send_requested(self, page: Adw.TabPage, view: RequestView, config: RequestConfig):
+        state = self._tab_state.get(page)
+        if state is None:
+            return
+        if state['cancel_token'] is not None:
+            state['cancel_token'].cancel()
 
-        self._active_request_id += 1
-        request_id = self._active_request_id
+        state['request_id'] += 1
+        request_id = state['request_id']
         token = CancellationToken()
-        self._active_cancel_token = token
+        state['cancel_token'] = token
 
-        send_config, non_secret_auth = self._resolve_for_send(config)
+        send_config, non_secret_auth = self._resolve_for_send(view, config)
+        if state['saved_request'] is None:
+            page.set_title(f'{config.method} {config.url[:24]}'.strip())
 
-        self.request_view.clear_error()
-        self.request_view.set_sending(True)
-        self.request_view.show_loading_response()
+        view.clear_error()
+        view.set_sending(True)
+        view.show_loading_response()
         logger.info('Sending request #%d: %s %s', request_id, send_config.method, send_config.url)
 
         def on_success(response: ResponseData):
-            GLib.idle_add(self._handle_request_success, request_id, config, non_secret_auth, response)
+            GLib.idle_add(self._handle_request_success, page, view, request_id, config, non_secret_auth, response)
 
         def on_error(err: RequestError):
-            GLib.idle_add(self._handle_request_error, request_id, config, non_secret_auth, err)
+            GLib.idle_add(self._handle_request_error, page, view, request_id, config, non_secret_auth, err)
 
         self.http_client.send_in_background(
             send_config,
@@ -273,18 +383,26 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
     def _handle_request_success(
         self,
+        page: Adw.TabPage,
+        view: RequestView,
         request_id: int,
         config: RequestConfig,
         non_secret_auth: dict,
         response: ResponseData,
     ):
-        if request_id != self._active_request_id:
+        state = self._tab_state.get(page)
+        if state is None or request_id != state['request_id']:
             return GLib.SOURCE_REMOVE
-        self._active_cancel_token = None
-        self.request_view.set_sending(False)
-        rules = self.request_view.get_assertion_rules()
+        state['cancel_token'] = None
+        view.set_sending(False)
+        rules = view.get_assertion_rules()
         results = evaluate_assertions(response, rules) if rules else []
-        self.request_view.show_response(response, assertion_results=results)
+        view.show_response(response, assertion_results=results)
+
+        extract_rules = view.get_extraction_rules()
+        if extract_rules:
+            self._apply_extractions(response, extract_rules)
+
         self.repository.record_history(
             config,
             status_code=response.status_code,
@@ -295,22 +413,50 @@ class ReqlabWindow(Adw.ApplicationWindow):
         self.history_view.refresh()
         return GLib.SOURCE_REMOVE
 
+    def _apply_extractions(self, response: ResponseData, rules):
+        active_env = self.repository.get_active_environment()
+        if active_env is None:
+            self.show_toast(_('Activate an environment to save extracted variables.'))
+            return
+        results = extract_variables(response, rules)
+        updated_vars = dict(active_env.variables)
+        extracted_count = 0
+        for res in results:
+            if res.found:
+                updated_vars[res.rule.variable_name] = res.value
+                extracted_count += 1
+        if extracted_count > 0:
+            self.repository.update_environment(active_env.id, active_env.name, updated_vars)
+            self._broadcast_env_vars(updated_vars)
+            self.environments_view.refresh()
+            self.show_toast(
+                _('Extracted {count} variable(s) into "{env}".').format(
+                    count=extracted_count,
+                    env=active_env.name,
+                )
+            )
+        else:
+            self.show_toast(_('No matching values found for extractors.'))
+
     def _handle_request_error(
         self,
+        page: Adw.TabPage,
+        view: RequestView,
         request_id: int,
         config: RequestConfig,
         non_secret_auth: dict,
         err: RequestError,
     ):
-        if request_id != self._active_request_id:
+        state = self._tab_state.get(page)
+        if state is None or request_id != state['request_id']:
             return GLib.SOURCE_REMOVE
-        self._active_cancel_token = None
-        self.request_view.set_sending(False)
-        self.request_view.show_empty_response()
+        state['cancel_token'] = None
+        view.set_sending(False)
+        view.show_empty_response()
         if err.error_type == 'cancelled':
             self.show_toast(_('Request cancelled.'))
         else:
-            self.request_view.show_error(err.message)
+            view.show_error(err.message)
             self.repository.record_history(
                 config,
                 error_message=err.message,
@@ -319,10 +465,13 @@ class ReqlabWindow(Adw.ApplicationWindow):
             self.history_view.refresh()
         return GLib.SOURCE_REMOVE
 
-    def _on_cancel_requested(self, _view):
+    def _on_cancel_requested(self, page: Adw.TabPage):
         logger.info('Cancel requested')
-        if self._active_cancel_token is not None:
-            self._active_cancel_token.cancel()
+        state = self._tab_state.get(page)
+        if state is not None and state.get('cancel_token') is not None:
+            state['cancel_token'].cancel()
+
+    # --- Save & Open ---
 
     def _extract_transient_secret(self, auth_with_secrets: dict) -> str:
         auth_type = auth_with_secrets.get('type', 'none')
@@ -334,9 +483,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
             return str(auth_with_secrets.get('_api_key', ''))
         return ''
 
-    def _build_safe_auth_for_save(self, name: str, existing_ref: str | None = None) -> dict:
-        auth_full = self.request_view.get_auth_config(include_secrets=True)
-        auth_safe = self.request_view.get_auth_config(include_secrets=False)
+    def _build_safe_auth_for_save(self, view: RequestView, name: str, existing_ref: str | None = None) -> dict:
+        auth_full = view.get_auth_config(include_secrets=True)
+        auth_safe = view.get_auth_config(include_secrets=False)
         secret_value = self._extract_transient_secret(auth_full)
         if secret_value:
             ref_key = existing_ref or f'request:{uuid.uuid4().hex}'
@@ -348,11 +497,12 @@ class ReqlabWindow(Adw.ApplicationWindow):
             self.secrets.delete_secret(existing_ref)
         return auth_safe
 
-    def _on_save_requested(self, _view, config: RequestConfig):
-        if self._current_saved_request is not None and self._current_saved_request.id is not None:
-            current = self._current_saved_request
+    def _on_save_requested(self, page: Adw.TabPage, view: RequestView, config: RequestConfig):
+        state = self._tab_state.get(page)
+        current = state.get('saved_request') if state else None
+        if current is not None and current.id is not None:
             existing_ref = current.auth_config.get('secret_ref')
-            auth_safe = self._build_safe_auth_for_save(current.name, existing_ref=existing_ref)
+            auth_safe = self._build_safe_auth_for_save(view, current.name, existing_ref=existing_ref)
             updated = SavedRequest(
                 id=current.id,
                 collection_id=current.collection_id,
@@ -366,15 +516,17 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 auth_config=auth_safe,
                 created_at=current.created_at,
             )
-            self._current_saved_request = self.repository.save_request(updated)
-            self.header_title.set_subtitle(self._current_saved_request.name)
+            saved_res = self.repository.save_request(updated)
+            state['saved_request'] = saved_res
+            page.set_title(saved_res.name)
+            self._update_header_subtitle()
             self.collections_view.refresh()
             self.show_toast(_('Updated "{name}".').format(name=current.name))
             return
 
-        self._prompt_save_dialog(config)
+        self._prompt_save_dialog(page, view, config)
 
-    def _prompt_save_dialog(self, config: RequestConfig):
+    def _prompt_save_dialog(self, page: Adw.TabPage, view: RequestView, config: RequestConfig):
         dialog = Adw.AlertDialog(heading=_('Save Request'))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
@@ -414,7 +566,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 else None
             )
 
-            auth_safe = self._build_safe_auth_for_save(name, existing_ref=None)
+            auth_safe = self._build_safe_auth_for_save(view, name, existing_ref=None)
             saved = SavedRequest(
                 id=None,
                 collection_id=collection_id,
@@ -427,8 +579,11 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 body=config.body,
                 auth_config=auth_safe,
             )
-            self._current_saved_request = self.repository.save_request(saved)
-            self.header_title.set_subtitle(self._current_saved_request.name)
+            saved_res = self.repository.save_request(saved)
+            if page in self._tab_state:
+                self._tab_state[page]['saved_request'] = saved_res
+                page.set_title(saved_res.name)
+                self._update_header_subtitle()
             self.collections_view.refresh()
             self.show_toast(_('Saved "{name}".').format(name=name))
 
@@ -436,28 +591,44 @@ class ReqlabWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _on_open_saved_request(self, _view, saved: SavedRequest):
-        self._current_saved_request = saved
-        self.request_view.load_request_config(saved.to_request_config())
+        # Reuse tab if this saved request is already open
+        for page, state in self._tab_state.items():
+            existing = state.get('saved_request')
+            if existing is not None and existing.id == saved.id:
+                self.request_tab_view.set_selected_page(page)
+                self.sidebar_list.select_row(self.row_requests)
+                return
+
         secret_value = None
         secret_ref = saved.auth_config.get('secret_ref')
         if secret_ref:
             secret_value = self.secrets.get_secret(str(secret_ref))
-        self.request_view.load_auth_config(saved.auth_config, secret_value=secret_value)
+        self._create_request_tab(
+            title=saved.name,
+            config=saved.to_request_config(),
+            saved=saved,
+            auth_config=saved.auth_config,
+            secret_value=secret_value,
+        )
         self.sidebar_list.select_row(self.row_requests)
-        self.header_title.set_subtitle(saved.name)
         self.show_toast(_('Opened "{name}".').format(name=saved.name))
 
     def _on_open_history_entry(self, _view, entry: HistoryEntry):
-        self._current_saved_request = None
-        self.header_title.set_subtitle('')
-        self.request_view.load_request_config(entry.to_request_config())
-        self.request_view.load_auth_config(entry.auth_config, secret_value=None)
+        self._create_request_tab(
+            title=f'{entry.method} {entry.url[:24]}'.strip(),
+            config=entry.to_request_config(),
+            saved=None,
+            auth_config=entry.auth_config,
+            secret_value=None,
+        )
         self.sidebar_list.select_row(self.row_requests)
+
+    # --- cURL import / export ---
 
     def _on_import_curl_action(self, _action, _param):
         dialog = Adw.AlertDialog(
             heading=_('Import cURL Command'),
-            body=_('Paste a cURL command to populate the request builder.'),
+            body=_('Paste a cURL command to open in a new request tab.'),
         )
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_min_content_height(100)
@@ -489,9 +660,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
             except ValueError as exc:
                 self.show_toast(_('Import failed: {err}').format(err=exc))
                 return
-            self._current_saved_request = None
-            self.header_title.set_subtitle('')
-            self.request_view.load_request_config(config)
+            self._create_request_tab(
+                title=f'{config.method} {config.url[:24]}'.strip(),
+                config=config,
+            )
             self.sidebar_list.select_row(self.row_requests)
             self.show_toast(_('Imported {method} request from cURL.').format(method=config.method))
 
@@ -499,7 +671,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _on_export_curl_action(self, _action, _param):
-        config = self.request_view.get_request_config()
+        _page, view = self._get_active_tab()
+        if view is None:
+            return
+        config = view.get_request_config()
         if not config.url.strip():
             self.show_toast(_('Enter a URL before copying as cURL.'))
             return

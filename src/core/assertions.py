@@ -49,7 +49,8 @@ class AssertionResult:
     message: str
 
 
-def _lookup_json_path(data: Any, path: str) -> tuple[bool, Any]:
+def lookup_json_path(data: Any, path: str) -> tuple[bool, Any]:
+    """Traverse a dot-separated JSON path (supporting dict keys and list indices)."""
     current = data
     for segment in path.split('.'):
         if isinstance(current, dict) and segment in current:
@@ -94,7 +95,7 @@ def evaluate_assertion(response: ResponseData, rule: AssertionRule) -> Assertion
                 actual='',
                 message='Response body is not valid JSON.',
             )
-        found, resolved = _lookup_json_path(parsed, rule.field_name.strip())
+        found, resolved = lookup_json_path(parsed, rule.field_name.strip())
         actual_value = '' if not found else (
             json.dumps(resolved) if isinstance(resolved, (dict, list)) else str(resolved)
         )

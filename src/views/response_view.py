@@ -27,6 +27,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 from ..core.assertions import AssertionResult
 from ..core.http_client import ResponseData
 from ..core.response_parser import ParsedResponse, parse_response
+from .code_view import create_code_view, set_code_language
 
 logger = logging.getLogger('reqlab.response_view')
 
@@ -191,16 +192,7 @@ class ResponseView(Gtk.Box):
         scrolled.set_vexpand(True)
         scrolled.add_css_class('card')
 
-        self.body_view = Gtk.TextView()
-        self.body_view.set_editable(False)
-        self.body_view.set_cursor_visible(True)
-        self.body_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.body_view.set_top_margin(8)
-        self.body_view.set_bottom_margin(8)
-        self.body_view.set_left_margin(8)
-        self.body_view.set_right_margin(8)
-        self.body_view.add_css_class('body-editor')
-        self.body_buffer = self.body_view.get_buffer()
+        self.body_view, self.body_buffer = create_code_view(editable=False, language=None)
 
         scrolled.set_child(self.body_view)
         box.append(scrolled)
@@ -418,5 +410,15 @@ class ResponseView(Gtk.Box):
 
         self._populate_headers(self._current_parsed.headers)
         self._populate_assertions(assertion_results or [])
+        ctype = response.content_type.lower()
+        if self._current_parsed.is_json:
+            lang = 'json'
+        elif 'html' in ctype:
+            lang = 'html'
+        elif 'xml' in ctype:
+            lang = 'xml'
+        else:
+            lang = None
+        set_code_language(self.body_buffer, lang)
         self._refresh_body_text()
         self._stack.set_visible_child_name('response')
