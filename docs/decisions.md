@@ -1,6 +1,6 @@
 # ReqLab — Architecture & UI/UX Decisions
 
-Record each decision gate from `ReqLab-UI-UX-Refinement-Plan.md` with its date and rationale.
+Record each decision gate from `ui-ux-refinement-plan.md` with its date and rationale.
 
 ## D1 — Navigation Model (Phase 1)
 
