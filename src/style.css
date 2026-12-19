@@ -1,0 +1,42 @@
+/* ReqLab custom styles */
+
+.method-get {
+  color: @green_4;
+  font-weight: 700;
+}
+
+.method-post {
+  color: @blue_4;
+  font-weight: 700;
+}
+
+.method-put {
+  color: @orange_4;
+  font-weight: 700;
+}
+
+.method-patch {
+  color: @purple_4;
+  font-weight: 700;
+}
+
+.method-delete {
+  color: @red_4;
+  font-weight: 700;
+}
+
+.method-head,
+.method-options {
+  color: @teal_4;
+  font-weight: 700;
+}
+
+.body-editor {
+  font-family: monospace;
+  font-size: 0.95em;
+}
+
+.url-preview {
+  font-family: monospace;
+  font-size: 0.9em;
+}

@@ -4,5 +4,7 @@ data/me.yashgaurkar.ReqLab.desktop.in
 data/me.yashgaurkar.ReqLab.metainfo.xml.in
 data/me.yashgaurkar.ReqLab.gschema.xml
 src/main.py
+src/views/key_value_editor.py
+src/views/request_view.py
 src/window.py
 src/window.ui

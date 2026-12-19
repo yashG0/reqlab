@@ -199,11 +199,7 @@
                           <object class="GtkStackPage">
                             <property name="name">requests</property>
                             <property name="child">
-                              <object class="AdwStatusPage">
-                                <property name="icon-name">send-to-symbolic</property>
-                                <property name="title" translatable="yes">Explore. Test. Understand.</property>
-                                <property name="description" translatable="yes">ReqLab is ready. The HTTP request builder will be added in Phase 2.</property>
-                              </object>
+                              <object class="AdwBin" id="request_container"/>
                             </property>
                           </object>
                         </child>

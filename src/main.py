@@ -27,7 +27,7 @@ from gettext import gettext as _
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 
-from gi.repository import Gtk, Gio, GLib, Adw
+from gi.repository import Gtk, Gdk, Gio, GLib, Adw
 from .window import ReqlabWindow
 
 APP_ID = 'me.yashgaurkar.ReqLab'
@@ -98,7 +98,19 @@ class ReqlabApplication(Adw.Application):
         )
         scheme_action.connect('change-state', self.on_color_scheme_change_state)
         self.add_action(scheme_action)
+        self._load_css()
         self._apply_color_scheme(initial_scheme)
+
+    def _load_css(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_resource('/me/yashgaurkar/ReqLab/style.css')
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            )
 
     def _apply_color_scheme(self, scheme):
         style_manager = Adw.StyleManager.get_default()

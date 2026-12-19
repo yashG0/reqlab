@@ -22,6 +22,9 @@ from gettext import gettext as _
 
 from gi.repository import Adw, Gio, Gtk
 
+from .core.request_builder import RequestConfig
+from .views.request_view import RequestView
+
 logger = logging.getLogger('reqlab.window')
 
 PAGE_TITLES = {
@@ -41,11 +44,17 @@ class ReqlabWindow(Adw.ApplicationWindow):
     row_requests = Gtk.Template.Child()
     header_title = Gtk.Template.Child()
     content_stack = Gtk.Template.Child()
+    request_container = Gtk.Template.Child()
     toast_overlay = Gtk.Template.Child()
 
     def __init__(self, settings=None, **kwargs):
         super().__init__(**kwargs)
         self.settings = settings
+
+        self.request_view = RequestView()
+        self.request_view.connect('send-requested', self._on_send_requested)
+        self.request_view.connect('cancel-requested', self._on_cancel_requested)
+        self.request_container.set_child(self.request_view)
 
         self._setup_actions()
         self._restore_window_state()
@@ -107,6 +116,18 @@ class ReqlabWindow(Adw.ApplicationWindow):
             logger.debug('Switched view to: %s', page_name)
             if self.split_view.get_collapsed():
                 self.split_view.set_show_sidebar(False)
+
+    def _on_send_requested(self, _view, config: RequestConfig):
+        logger.info('Validated request: %s %s', config.method, config.url)
+        self.show_toast(
+            _('{method} request validated — HTTP execution arrives in Phase 3.').format(
+                method=config.method,
+            )
+        )
+
+    def _on_cancel_requested(self, _view):
+        logger.info('Cancel requested')
+        self.request_view.set_sending(False)
 
     def show_toast(self, message):
         """Display a native Libadwaita toast notification."""
