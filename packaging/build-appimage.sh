@@ -22,13 +22,19 @@ if command -v glib-compile-schemas >/dev/null 2>&1; then
   glib-compile-schemas "${APPDIR}/usr/share/glib-2.0/schemas"
 fi
 
-echo "==> Copying desktop entry and icon to AppDir root"
+echo "==> Copying desktop entry and generating 256x256 PNG icon"
 DESKTOP_SRC="${APPDIR}/usr/share/applications/me.yashgaurkar.ReqLab.desktop"
 ICON_SRC="${APPDIR}/usr/share/icons/hicolor/scalable/apps/me.yashgaurkar.ReqLab.svg"
 
 cp "${DESKTOP_SRC}" "${APPDIR}/me.yashgaurkar.ReqLab.desktop"
-cp "${ICON_SRC}" "${APPDIR}/me.yashgaurkar.ReqLab.svg"
-ln -sf "me.yashgaurkar.ReqLab.svg" "${APPDIR}/.DirIcon"
+if command -v rsvg-convert >/dev/null 2>&1; then
+  rsvg-convert -w 256 -h 256 "${ICON_SRC}" -o "${APPDIR}/me.yashgaurkar.ReqLab.png"
+  rm -f "${APPDIR}/.DirIcon"
+else
+  echo "Warning: rsvg-convert not found; falling back to SVG icon." >&2
+  cp "${ICON_SRC}" "${APPDIR}/me.yashgaurkar.ReqLab.svg"
+  ln -sf "me.yashgaurkar.ReqLab.svg" "${APPDIR}/.DirIcon"
+fi
 
 echo "==> Creating AppRun launcher"
 cat > "${APPDIR}/AppRun" <<'EOF'
