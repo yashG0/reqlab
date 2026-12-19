@@ -8,7 +8,7 @@
   <p>A lightweight, fast, native GNOME REST API testing workbench built with Python 3, GTK4, Libadwaita, <code>httpx</code>, and SQLite.</p>
 
   <p>
-    <a href="https://github.com/yashG0/reqlab/releases/tag/v1.7.0"><img src="https://img.shields.io/badge/version-1.7.0-3584e4?style=flat-square" alt="Version 1.7.0" /></a>
+    <a href="https://github.com/yashG0/reqlab/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/version-2.0.0-3584e4?style=flat-square" alt="Version 2.0.0" /></a>
     <img src="https://img.shields.io/badge/platform-Linux-2d2d2d?style=flat-square&logo=linux&logoColor=white" alt="Platform Linux" />
     <img src="https://img.shields.io/badge/UI-GTK4%20%2B%20Libadwaita-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GTK4 + Libadwaita" />
     <img src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3" />
@@ -52,12 +52,12 @@
 ## Features
 
 - **Native GNOME Design** — Built with GTK4 + Libadwaita, adaptive collapsible sidebar (`F9`), restrained system accent color support, and System / Light / Dark themes.
-- **Multiple Request Tabs** — Work across multiple requests with `AdwTabView` / `AdwTabBar` (`Ctrl+T`, `Ctrl+W`), smart `METHOD /path` titles, `•` dirty indicator, and tab context menu.
+- **Multiple Request Tabs** — Work across multiple requests with `AdwTabView` / `AdwTabBar` (`Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` reopen closed, `Ctrl+Tab`, `Ctrl+1`–`9`), smart `METHOD /path` titles, `•` dirty indicator, and adaptive context menu (`Duplicate`, `Close Other`, `Close Right`, `Close All`).
 - **HTTP Request Builder** — Supports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS` with query params, headers, auth (`Bearer`, `Basic`, `API Key`), and `None` / `JSON` / `Raw` / `Form` / `Multipart` bodies.
 - **Smart JSON Editor** — Powered by `GtkSourceView 5` (with automatic `GtkTextView` fallback), matching bracket highlighting, auto-closing pairs, smart Enter, live `Valid JSON` / error line underline, **Format**, **Minify**, and **Clear**.
-- **Async HTTP Engine** — Powered by `httpx` with total wall-clock timeout deadlines (`asyncio.timeout`), per-request timeout overrides, cancellation, and structured error pages (`Send Again` + expandable details).
-- **Compact Response Viewer** — 60/40 draggable split, 2-row chrome, status chip with redirect chain popover, `Formatted | Raw` view, `Wrap` toggle, `Ctrl+F` find with match counts, context-aware **Copy** (body or headers), smart **Save** filename, binary detection, and 512 KB preview guard.
-- **Collections & History** — Local SQLite persistence (`~/.local/share/reqlab/reqlab.db`) with collapsible collections, nested folders, `⋮` action menus, `Ctrl+F` search, day-grouped history, relative local timestamps, method/status filters, `×N` repeat collapse badges with tooltips, and **Undo** delete toasts.
+- **Async HTTP Engine** — Powered by `httpx` on a single persistent background event loop (`reqlab-http-loop`) with connection reuse, streaming + 10 MB temp-file spill, total wall-clock deadlines, per-request timeout overrides, isolated per-tab cancellation, and compact error pages (`Send Again` + expandable details).
+- **Compact Response Viewer** — Persistent 60/40 draggable split, 2-row chrome, pulsing progress bar + live timer, status chip with encoding & redirect chain popover, **Cookies** tab, `Formatted | Raw` view, `Wrap` toggle, 200 ms debounced `Ctrl+F` find with match counts, context-aware **Copy** / overflow menu, smart **Save** filename, binary detection, and chunked (~64 KB) insertion for large bodies.
+- **Collections & History** — Local SQLite (`WAL`, schema v2 indexes, keyset paging, 1000-entry retention cap) at `~/.local/share/reqlab/reqlab.db` with collapsible collections, nested folders, `⋮` action menus, `Ctrl+F` search, day-grouped history, relative local timestamps, method/status filters, `×N` repeat collapse badges with tooltips, and **Undo** delete toasts.
 - **Environments & Secret Service** — Reuse `{{variables}}` across URLs, params, headers, and bodies with inline editing, `Text` / `Secret` types, masked values with visibility toggle, and **`libsecret` Secret Service** credential storage (no plaintext secrets in SQLite).
 - **Import, Export & Testing** — Import/export cURL commands, ReqLab native JSON, and Postman Collection v2.1; run built-in **Assertions** (`status`, `elapsed_ms`, `header`, `json_path`, `body`) and **Extract** variables for request chaining.
 
@@ -111,6 +111,9 @@ REQLAB_DEBUG=1 reqlab
 | `Ctrl+Shift+S` | Save request as a new copy |
 | `Ctrl+T` | New request tab |
 | `Ctrl+W` | Close request tab |
+| `Ctrl+Shift+T` | Reopen recently closed tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl+1`–`Ctrl+9` | Switch to tab 1–9 |
 | `Ctrl+F` | Find in response / Search Collections or History |
 | `F9` | Toggle sidebar |
 | `Ctrl+,` | Open Preferences |
@@ -150,7 +153,8 @@ reqlab/
 │   ├── main.py          # Application entry point, logging, theme & preferences
 │   ├── window.py        # Main window, tabs, actions, and orchestration
 │   └── style.css        # Restrained semantic Libadwaita styling
-└── tests/               # Automated unit tests (42 tests)
+├── scripts/perf/        # Local benchmark server, DB seeder, timing helper
+├── tests/               # Automated unit & lifecycle tests (47 tests)
 ```
 
 ---
