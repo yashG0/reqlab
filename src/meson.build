@@ -43,8 +43,19 @@ reqlab_core_sources = [
 
 install_data(reqlab_core_sources, install_dir: moduledir / 'core')
 
+reqlab_database_sources = [
+  'database/__init__.py',
+  'database/connection.py',
+  'database/models.py',
+  'database/repository.py',
+]
+
+install_data(reqlab_database_sources, install_dir: moduledir / 'database')
+
 reqlab_views_sources = [
   'views/__init__.py',
+  'views/collections_view.py',
+  'views/history_view.py',
   'views/key_value_editor.py',
   'views/request_view.py',
   'views/response_view.py',

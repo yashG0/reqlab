@@ -1,0 +1,307 @@
+# collections_view.py
+#
+# Copyright 2026 Yash Gaurkar
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Collections, folders, and saved requests management view."""
+
+from gettext import gettext as _
+
+from gi.repository import Adw, GLib, GObject, Gtk
+
+from ..database.models import Collection, SavedRequest
+from ..database.repository import ReqLabRepository
+
+
+class CollectionsView(Gtk.Box):
+    """Displays saved requests organized into collections and nested folders."""
+
+    __gsignals__ = {
+        'open-request': (GObject.SignalFlags.RUN_FIRST, None, (object,)),
+        'toast': (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+    }
+
+    def __init__(self, repository: ReqLabRepository):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.repository = repository
+
+        self._build_toolbar()
+        self._stack = Gtk.Stack()
+        self._stack.set_vexpand(True)
+        self.append(self._stack)
+
+        empty = Adw.StatusPage()
+        empty.set_icon_name('folder-symbolic')
+        empty.set_title(_('No Saved Requests Yet'))
+        empty.set_description(
+            _('Create a collection or click Save in the Request view to store requests.')
+        )
+        self._stack.add_named(empty, 'empty')
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_vexpand(True)
+
+        self._content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self._content_box.set_margin_top(16)
+        self._content_box.set_margin_bottom(16)
+        self._content_box.set_margin_start(16)
+        self._content_box.set_margin_end(16)
+        clamp = Adw.Clamp(maximum_size=820, child=self._content_box)
+        scrolled.set_child(clamp)
+        self._stack.add_named(scrolled, 'list')
+
+        self.refresh()
+
+    def _build_toolbar(self):
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar.set_margin_top(12)
+        bar.set_margin_bottom(12)
+        bar.set_margin_start(16)
+        bar.set_margin_end(16)
+
+        title = Gtk.Label(label=_('Saved Collections & Requests'), xalign=0)
+        title.add_css_class('heading')
+        title.set_hexpand(True)
+        bar.append(title)
+
+        new_btn = Gtk.Button()
+        new_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        new_content.append(Gtk.Image.new_from_icon_name('folder-new-symbolic'))
+        new_content.append(Gtk.Label(label=_('New Collection')))
+        new_btn.set_child(new_content)
+        new_btn.add_css_class('suggested-action')
+        new_btn.connect('clicked', lambda *_: self._prompt_new_collection(parent_id=None))
+        bar.append(new_btn)
+
+        self.append(bar)
+        self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+    def refresh(self):
+        """Reload collections and saved requests from SQLite."""
+        while (child := self._content_box.get_first_child()) is not None:
+            self._content_box.remove(child)
+
+        collections = self.repository.list_collections()
+        requests = self.repository.list_requests()
+
+        if not collections and not requests:
+            self._stack.set_visible_child_name('empty')
+            return
+
+        by_parent: dict[int | None, list[Collection]] = {}
+        for col in collections:
+            by_parent.setdefault(col.parent_id, []).append(col)
+
+        reqs_by_col: dict[int | None, list[SavedRequest]] = {}
+        for req in requests:
+            reqs_by_col.setdefault(req.collection_id, []).append(req)
+
+        # Render collection hierarchy (top-level collections and nested folders)
+        for root_col in by_parent.get(None, []):
+            self._render_collection(root_col, by_parent, reqs_by_col, depth=0)
+
+        # Render ungrouped requests
+        ungrouped = reqs_by_col.get(None, [])
+        if ungrouped:
+            group = Adw.PreferencesGroup(title=_('Unsorted Requests'))
+            for req in ungrouped:
+                group.add(self._build_request_row(req))
+            self._content_box.append(group)
+
+        self._stack.set_visible_child_name('list')
+
+    def _render_collection(
+        self,
+        col: Collection,
+        by_parent: dict[int | None, list[Collection]],
+        reqs_by_col: dict[int | None, list[SavedRequest]],
+        depth: int,
+    ):
+        group = Adw.PreferencesGroup(title=GLib.markup_escape_text(col.name))
+        if depth > 0:
+            group.set_margin_start(min(depth, 4) * 20)
+
+        header_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+
+        folder_btn = Gtk.Button.new_from_icon_name('folder-new-symbolic')
+        folder_btn.add_css_class('flat')
+        folder_btn.set_tooltip_text(_('New Subfolder'))
+        folder_btn.connect('clicked', lambda *_, cid=col.id: self._prompt_new_collection(parent_id=cid))
+        header_actions.append(folder_btn)
+
+        rename_btn = Gtk.Button.new_from_icon_name('document-edit-symbolic')
+        rename_btn.add_css_class('flat')
+        rename_btn.set_tooltip_text(_('Rename Collection'))
+        rename_btn.connect('clicked', lambda *_, c=col: self._prompt_rename_collection(c))
+        header_actions.append(rename_btn)
+
+        del_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
+        del_btn.add_css_class('flat')
+        del_btn.set_tooltip_text(_('Delete Collection'))
+        del_btn.connect('clicked', lambda *_, c=col: self._confirm_delete_collection(c))
+        header_actions.append(del_btn)
+
+        group.set_header_suffix(header_actions)
+
+        col_reqs = reqs_by_col.get(col.id, [])
+        if col_reqs:
+            for req in col_reqs:
+                group.add(self._build_request_row(req))
+        elif not by_parent.get(col.id):
+            empty_row = Adw.ActionRow(title=_('Empty collection'))
+            empty_row.add_css_class('dim-label')
+            group.add(empty_row)
+
+        self._content_box.append(group)
+
+        for child_col in by_parent.get(col.id, []):
+            self._render_collection(child_col, by_parent, reqs_by_col, depth=depth + 1)
+
+    def _build_request_row(self, req: SavedRequest) -> Adw.ActionRow:
+        row = Adw.ActionRow(
+            title=GLib.markup_escape_text(req.name),
+            subtitle=GLib.markup_escape_text(req.url),
+        )
+        row.set_activatable(True)
+        row.connect('activated', lambda *_, r=req: self.emit('open-request', r))
+
+        method_badge = Gtk.Label(label=req.method)
+        method_badge.add_css_class(f'method-{req.method.lower()}')
+        method_badge.set_valign(Gtk.Align.CENTER)
+        method_badge.set_width_chars(7)
+        method_badge.set_xalign(0)
+        row.add_prefix(method_badge)
+
+        rename_btn = Gtk.Button.new_from_icon_name('document-edit-symbolic')
+        rename_btn.add_css_class('flat')
+        rename_btn.set_valign(Gtk.Align.CENTER)
+        rename_btn.set_tooltip_text(_('Rename Request'))
+        rename_btn.connect('clicked', lambda *_, r=req: self._prompt_rename_request(r))
+        row.add_suffix(rename_btn)
+
+        dup_btn = Gtk.Button.new_from_icon_name('edit-copy-symbolic')
+        dup_btn.add_css_class('flat')
+        dup_btn.set_valign(Gtk.Align.CENTER)
+        dup_btn.set_tooltip_text(_('Duplicate Request'))
+        dup_btn.connect('clicked', lambda *_, rid=req.id: self._duplicate_request(rid))
+        row.add_suffix(dup_btn)
+
+        del_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
+        del_btn.add_css_class('flat')
+        del_btn.set_valign(Gtk.Align.CENTER)
+        del_btn.set_tooltip_text(_('Delete Request'))
+        del_btn.connect('clicked', lambda *_, r=req: self._confirm_delete_request(r))
+        row.add_suffix(del_btn)
+
+        return row
+
+    def _prompt_text(self, heading: str, initial: str, confirm_label: str, on_confirm):
+        dialog = Adw.AlertDialog(heading=heading)
+        entry = Gtk.Entry()
+        entry.set_text(initial)
+        entry.set_activates_default(True)
+        dialog.set_extra_child(entry)
+        dialog.add_response('cancel', _('Cancel'))
+        dialog.add_response('confirm', confirm_label)
+        dialog.set_response_appearance('confirm', Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response('confirm')
+        dialog.set_close_response('cancel')
+
+        def on_response(_dlg, response):
+            if response == 'confirm':
+                text = entry.get_text().strip()
+                if text:
+                    on_confirm(text)
+
+        dialog.connect('response', on_response)
+        dialog.present(self.get_root())
+
+    def _prompt_new_collection(self, parent_id: int | None):
+        heading = _('New Folder') if parent_id is not None else _('New Collection')
+
+        def create(name: str):
+            self.repository.create_collection(name, parent_id=parent_id)
+            self.refresh()
+            self.emit('toast', _('Created "{name}".').format(name=name))
+
+        self._prompt_text(heading, '', _('Create'), create)
+
+    def _prompt_rename_collection(self, col: Collection):
+        def rename(name: str):
+            self.repository.rename_collection(col.id, name)
+            self.refresh()
+            self.emit('toast', _('Collection renamed.'))
+
+        self._prompt_text(_('Rename Collection'), col.name, _('Rename'), rename)
+
+    def _confirm_delete_collection(self, col: Collection):
+        dialog = Adw.AlertDialog(
+            heading=_('Delete "{name}"?').format(name=col.name),
+            body=_('Subfolders will be deleted. Saved requests inside will become unsorted.'),
+        )
+        dialog.add_response('cancel', _('Cancel'))
+        dialog.add_response('delete', _('Delete'))
+        dialog.set_response_appearance('delete', Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response('cancel')
+        dialog.set_close_response('cancel')
+
+        def on_response(_dlg, response):
+            if response == 'delete':
+                self.repository.delete_collection(col.id)
+                self.refresh()
+                self.emit('toast', _('Collection deleted.'))
+
+        dialog.connect('response', on_response)
+        dialog.present(self.get_root())
+
+    def _prompt_rename_request(self, req: SavedRequest):
+        def rename(name: str):
+            if req.id is not None:
+                self.repository.rename_request(req.id, name)
+                self.refresh()
+                self.emit('toast', _('Request renamed.'))
+
+        self._prompt_text(_('Rename Request'), req.name, _('Rename'), rename)
+
+    def _duplicate_request(self, request_id: int | None):
+        if request_id is None:
+            return
+        dup = self.repository.duplicate_request(request_id)
+        if dup is not None:
+            self.refresh()
+            self.emit('toast', _('Request duplicated.'))
+
+    def _confirm_delete_request(self, req: SavedRequest):
+        dialog = Adw.AlertDialog(
+            heading=_('Delete "{name}"?').format(name=req.name),
+            body=_('This saved request will be permanently removed.'),
+        )
+        dialog.add_response('cancel', _('Cancel'))
+        dialog.add_response('delete', _('Delete'))
+        dialog.set_response_appearance('delete', Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response('cancel')
+        dialog.set_close_response('cancel')
+
+        def on_response(_dlg, response):
+            if response == 'delete' and req.id is not None:
+                self.repository.delete_request(req.id)
+                self.refresh()
+                self.emit('toast', _('Request deleted.'))
+
+        dialog.connect('response', on_response)
+        dialog.present(self.get_root())

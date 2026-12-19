@@ -208,11 +208,7 @@
                           <object class="GtkStackPage">
                             <property name="name">collections</property>
                             <property name="child">
-                              <object class="AdwStatusPage">
-                                <property name="icon-name">folder-symbolic</property>
-                                <property name="title" translatable="yes">Collections</property>
-                                <property name="description" translatable="yes">Organize and save API requests into collections and folders.</property>
-                              </object>
+                              <object class="AdwBin" id="collections_container"/>
                             </property>
                           </object>
                         </child>
@@ -221,11 +217,7 @@
                           <object class="GtkStackPage">
                             <property name="name">history</property>
                             <property name="child">
-                              <object class="AdwStatusPage">
-                                <property name="icon-name">document-open-recent-symbolic</property>
-                                <property name="title" translatable="yes">History</property>
-                                <property name="description" translatable="yes">Previously sent requests will appear here.</property>
-                              </object>
+                              <object class="AdwBin" id="history_container"/>
                             </property>
                           </object>
                         </child>

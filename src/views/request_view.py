@@ -49,6 +49,7 @@ class RequestView(Gtk.Box):
     __gsignals__ = {
         'send-requested': (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         'cancel-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
+        'save-requested': (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         'toast': (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
@@ -105,6 +106,12 @@ class RequestView(Gtk.Box):
         self._send_spinner.set_visible(False)
         self.send_button.connect('clicked', lambda *_: self._on_send_clicked())
         bar.append(self.send_button)
+
+        self.save_button = Gtk.Button()
+        self.save_button.set_icon_name('document-save-symbolic')
+        self.save_button.set_tooltip_text(_('Save request (Ctrl+S)'))
+        self.save_button.connect('clicked', lambda *_: self.request_save())
+        bar.append(self.save_button)
 
         self.append(bar)
         self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
@@ -365,3 +372,26 @@ class RequestView(Gtk.Box):
     def show_empty_response(self):
         """Reset the response viewer to its empty state."""
         self.response_view.show_empty()
+
+    def request_save(self):
+        """Emit save-requested with the current request configuration."""
+        self.emit('save-requested', self.get_request_config())
+
+    def load_request_config(self, config: RequestConfig):
+        """Populate all editor fields from a RequestConfig."""
+        if config.method in HTTP_METHODS:
+            self.method_dropdown.set_selected(HTTP_METHODS.index(config.method))
+        else:
+            self.method_dropdown.set_selected(0)
+        self.url_entry.set_text(config.url)
+        self.params_editor.set_entries(config.params)
+        self.headers_editor.set_entries(config.headers)
+        if config.body_mode in BODY_MODES:
+            self.body_mode_dropdown.set_selected(BODY_MODES.index(config.body_mode))
+        else:
+            self.body_mode_dropdown.set_selected(0)
+        self.body_buffer.set_text(config.body)
+        self._update_method_style()
+        self._update_body_mode_ui()
+        self._update_url_preview()
+        self.clear_error()
