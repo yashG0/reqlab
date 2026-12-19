@@ -49,6 +49,7 @@ class KeyValueRow(Gtk.Box):
 
         self.key_entry = Gtk.Entry()
         self.key_entry.set_hexpand(True)
+        self.key_entry.add_css_class('code')
         self.key_entry.set_placeholder_text(key_placeholder)
         self.key_entry.set_text('' if entry is None else entry.key)
         self.key_entry.connect('changed', lambda *_: self.emit('changed'))
@@ -56,6 +57,7 @@ class KeyValueRow(Gtk.Box):
 
         self.value_entry = Gtk.Entry()
         self.value_entry.set_hexpand(True)
+        self.value_entry.add_css_class('code')
         self.value_entry.set_placeholder_text(value_placeholder)
         self.value_entry.set_text('' if entry is None else entry.value)
         self.value_entry.connect('changed', lambda *_: self.emit('changed'))
@@ -116,13 +118,14 @@ class KeyValueEditor(Gtk.Box):
 
         placeholder = Gtk.Label(label=empty_label)
         placeholder.add_css_class('dim-label')
-        placeholder.set_margin_top(24)
-        placeholder.set_margin_bottom(24)
+        placeholder.set_margin_top(12)
+        placeholder.set_margin_bottom(12)
         self._list_box.set_placeholder(placeholder)
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_vexpand(True)
+        scrolled.set_propagate_natural_height(True)
+        scrolled.set_vexpand(False)
         scrolled.set_child(self._list_box)
         self.append(scrolled)
 

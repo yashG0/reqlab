@@ -136,7 +136,7 @@
                                 <property name="margin-end">6</property>
                                 <child>
                                   <object class="GtkImage">
-                                    <property name="icon-name">preferences-system-network-symbolic</property>
+                                    <property name="icon-name">preferences-other-symbolic</property>
                                   </object>
                                 </child>
                                 <child>
@@ -173,6 +173,13 @@
                         <property name="active" bind-source="split_view" bind-property="show-sidebar" bind-flags="sync-create|bidirectional"/>
                       </object>
                     </child>
+                    <child type="start">
+                      <object class="GtkButton" id="new_tab_button">
+                        <property name="icon-name">list-add-symbolic</property>
+                        <property name="tooltip-text" translatable="yes">New Request Tab (Ctrl+T)</property>
+                        <property name="action-name">win.new-tab</property>
+                      </object>
+                    </child>
                     <property name="title-widget">
                       <object class="AdwWindowTitle" id="header_title">
                         <property name="title" translatable="yes">Request</property>
@@ -207,26 +214,10 @@
                               <object class="GtkBox">
                                 <property name="orientation">vertical</property>
                                 <child>
-                                  <object class="GtkBox">
-                                    <property name="orientation">horizontal</property>
-                                    <child>
-                                      <object class="AdwTabBar" id="request_tab_bar">
-                                        <property name="view">request_tab_view</property>
-                                        <property name="autohide">True</property>
-                                        <property name="expand-tabs">False</property>
-                                        <property name="hexpand">True</property>
-                                      </object>
-                                    </child>
-                                    <child>
-                                      <object class="GtkButton" id="new_tab_button">
-                                        <property name="icon-name">list-add-symbolic</property>
-                                        <property name="tooltip-text" translatable="yes">New Request Tab (Ctrl+T)</property>
-                                        <property name="action-name">win.new-tab</property>
-                                        <style>
-                                          <class name="flat"/>
-                                        </style>
-                                      </object>
-                                    </child>
+                                  <object class="AdwTabBar" id="request_tab_bar">
+                                    <property name="view">request_tab_view</property>
+                                    <property name="autohide">True</property>
+                                    <property name="expand-tabs">False</property>
                                   </object>
                                 </child>
                                 <child>

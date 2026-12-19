@@ -23,7 +23,7 @@ import json
 import logging
 from gettext import gettext as _
 
-from gi.repository import Adw, GObject, Gtk
+from gi.repository import Adw, Gio, GObject, Gtk
 
 from ..core.assertions import ASSERTION_OPERATORS, ASSERTION_TARGETS, AssertionResult, AssertionRule
 from ..core.chaining import EXTRACTION_SOURCES, ExtractionRule
@@ -37,7 +37,7 @@ from ..core.request_builder import (
     validate_request,
 )
 from ..core.variables import API_KEY_LOCATIONS, AUTH_TYPES, substitute_variables
-from .code_view import create_code_view, set_code_language
+from .code_view import create_code_view, highlight_error_line, set_code_language
 from .key_value_editor import KeyValueEditor
 from .response_view import ResponseView
 
@@ -63,7 +63,7 @@ class RequestView(Gtk.Box):
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._is_sending = False
-        self._loading = False
+        self._loading = True
         self._environment_variables: dict[str, str] = {}
         self._assertion_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.DropDown, Gtk.Entry]] = []
         self._extraction_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.Entry]] = []
@@ -76,6 +76,7 @@ class RequestView(Gtk.Box):
         self._update_body_mode_ui()
         self._update_auth_ui()
         self._update_url_preview()
+        self._loading = False
 
     def _build_error_banner(self):
         self.error_banner = Adw.Banner()
@@ -103,12 +104,14 @@ class RequestView(Gtk.Box):
         self.url_entry.set_placeholder_text('https://api.example.com/users')
         self.url_entry.set_tooltip_text(_('Request URL'))
         self.url_entry.set_input_purpose(Gtk.InputPurpose.URL)
+        self.url_entry.add_css_class('code')
         self.url_entry.connect('changed', lambda *_: self._on_input_changed())
         self.url_entry.connect('activate', lambda *_: self._on_send_clicked())
         bar.append(self.url_entry)
 
         self.send_button = Gtk.Button()
         self.send_button.add_css_class('suggested-action')
+        self.send_button.add_css_class('send-button')
         self.send_button.set_tooltip_text(_('Send request (Ctrl+Enter)'))
         self._send_spinner = Gtk.Spinner()
         self._send_label = Gtk.Label(label=_('Send'))
@@ -120,11 +123,37 @@ class RequestView(Gtk.Box):
         self.send_button.connect('clicked', lambda *_: self._on_send_clicked())
         bar.append(self.send_button)
 
-        self.save_button = Gtk.Button()
-        self.save_button.set_icon_name('document-save-symbolic')
+        self.save_button = Adw.SplitButton(label=_('Save'))
         self.save_button.set_tooltip_text(_('Save request (Ctrl+S)'))
+        save_menu = Gio.Menu()
+        save_menu.append(_('Save As…'), 'win.save-request-as')
+        save_menu.append(_('Copy as cURL'), 'win.export-curl')
+        self.save_button.set_menu_model(save_menu)
         self.save_button.connect('clicked', lambda *_: self.request_save())
         bar.append(self.save_button)
+
+        # Per-request options popover (timeout override)
+        opts_btn = Gtk.MenuButton()
+        opts_btn.set_icon_name('emblem-system-symbolic')
+        opts_btn.add_css_class('flat')
+        opts_btn.set_tooltip_text(_('Request Options (timeout override)'))
+        opts_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        opts_box.set_margin_top(10)
+        opts_box.set_margin_bottom(10)
+        opts_box.set_margin_start(12)
+        opts_box.set_margin_end(12)
+        opts_box.append(Gtk.Label(label=_('Timeout Override (seconds)'), xalign=0))
+        timeout_hint = Gtk.Label(label=_('0 uses the global default from Preferences'), xalign=0)
+        timeout_hint.add_css_class('dim-label')
+        timeout_hint.add_css_class('caption')
+        opts_box.append(timeout_hint)
+        self.timeout_override_spin = Gtk.SpinButton.new_with_range(0, 600, 5)
+        self.timeout_override_spin.set_value(0)
+        opts_box.append(self.timeout_override_spin)
+        opts_popover = Gtk.Popover()
+        opts_popover.set_child(opts_box)
+        opts_btn.set_popover(opts_popover)
+        bar.append(opts_btn)
 
         self.append(bar)
         self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
@@ -132,14 +161,26 @@ class RequestView(Gtk.Box):
     def _build_paned_workspace(self):
         paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
         paned.set_vexpand(True)
-        paned.set_position(320)
         paned.set_shrink_start_child(False)
         paned.set_shrink_end_child(False)
+        self._paned = paned
+        self._paned_ratio_applied = False
+
+        def apply_initial_ratio(*_args):
+            if self._paned_ratio_applied:
+                return
+            height = paned.get_height()
+            if height > 200:
+                paned.set_position(int(height * 0.60))
+                self._paned_ratio_applied = True
+
+        paned.connect('notify::height', apply_initial_ratio)
 
         # Request configuration section
         request_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
-        self.config_stack = Adw.ViewStack()
+        self.config_stack = Gtk.Stack()
+        self.config_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
 
         # Params tab
         params_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -149,7 +190,6 @@ class RequestView(Gtk.Box):
             add_label=_('Add Parameter'),
             empty_label=_('No query parameters.'),
         )
-        self.params_editor.set_vexpand(True)
         self.params_editor.connect('changed', lambda *_: self._on_input_changed())
         params_container.append(self.params_editor)
 
@@ -191,11 +231,11 @@ class RequestView(Gtk.Box):
         extract_page_widget = self._build_extract_tab()
         self.config_stack.add_titled(extract_page_widget, 'extract', _('Extract'))
 
-        switcher = Adw.ViewSwitcher()
+        switcher = Gtk.StackSwitcher()
         switcher.set_stack(self.config_stack)
-        switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
-        switcher.set_margin_top(4)
-        switcher.set_margin_bottom(4)
+        switcher.add_css_class('tab-switcher')
+        switcher.set_margin_top(2)
+        switcher.set_margin_bottom(0)
         switcher.set_halign(Gtk.Align.START)
         switcher.set_margin_start(12)
 
@@ -232,14 +272,32 @@ class RequestView(Gtk.Box):
         self.body_mode_dropdown.connect('notify::selected', lambda *_: self._update_body_mode_ui())
         toolbar.append(self.body_mode_dropdown)
 
+        self.json_status_label = Gtk.Label()
+        self.json_status_label.add_css_class('status-badge')
+        self.json_status_label.set_visible(False)
+        toolbar.append(self.json_status_label)
+
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         toolbar.append(spacer)
 
-        self.format_json_btn = Gtk.Button(label=_('Format JSON'))
+        self.format_json_btn = Gtk.Button(label=_('Format'))
         self.format_json_btn.add_css_class('flat')
+        self.format_json_btn.set_tooltip_text(_('Pretty-print JSON'))
         self.format_json_btn.connect('clicked', lambda *_: self._on_format_json_clicked())
         toolbar.append(self.format_json_btn)
+
+        self.minify_json_btn = Gtk.Button(label=_('Minify'))
+        self.minify_json_btn.add_css_class('flat')
+        self.minify_json_btn.set_tooltip_text(_('Compact JSON onto one line'))
+        self.minify_json_btn.connect('clicked', lambda *_: self._on_minify_json_clicked())
+        toolbar.append(self.minify_json_btn)
+
+        self.clear_body_btn = Gtk.Button.new_from_icon_name('edit-clear-symbolic')
+        self.clear_body_btn.add_css_class('flat')
+        self.clear_body_btn.set_tooltip_text(_('Clear body'))
+        self.clear_body_btn.connect('clicked', lambda *_: self.body_buffer.set_text(''))
+        toolbar.append(self.clear_body_btn)
 
         box.append(toolbar)
 
@@ -383,6 +441,7 @@ class RequestView(Gtk.Box):
         row_box.append(target_dd)
 
         field_entry = Gtk.Entry(placeholder_text=_('Field (header or path)'))
+        field_entry.add_css_class('code')
         field_entry.set_hexpand(True)
         if rule and rule.field_name:
             field_entry.set_text(rule.field_name)
@@ -395,6 +454,7 @@ class RequestView(Gtk.Box):
         row_box.append(op_dd)
 
         expected_entry = Gtk.Entry(placeholder_text=_('Expected value'))
+        expected_entry.add_css_class('code')
         expected_entry.set_hexpand(True)
         expected_entry.set_text('200' if rule is None else rule.expected)
         row_box.append(expected_entry)
@@ -495,6 +555,7 @@ class RequestView(Gtk.Box):
         row_box.append(source_dd)
 
         field_entry = Gtk.Entry(placeholder_text=_('JSON path or header (e.g. data.token)'))
+        field_entry.add_css_class('code')
         field_entry.set_hexpand(True)
         if rule:
             field_entry.set_text(rule.field_name)
@@ -503,6 +564,7 @@ class RequestView(Gtk.Box):
         row_box.append(Gtk.Label(label='→'))
 
         var_entry = Gtk.Entry(placeholder_text=_('Variable name (e.g. auth_token)'))
+        var_entry.add_css_class('code')
         var_entry.set_hexpand(True)
         if rule:
             var_entry.set_text(rule.variable_name)
@@ -635,7 +697,10 @@ class RequestView(Gtk.Box):
         self.body_empty_label.set_visible(not has_body)
         self.body_scrolled.set_visible(has_body)
         self.format_json_btn.set_visible(mode == 'json')
+        self.minify_json_btn.set_visible(mode == 'json')
+        self.clear_body_btn.set_visible(has_body)
         set_code_language(self.body_buffer, 'json' if mode == 'json' else None)
+        self._update_json_validation()
         self._update_tab_badges()
         self.clear_error()
 
@@ -653,19 +718,52 @@ class RequestView(Gtk.Box):
         self._body_page.set_title(_('Body •') if has_body else _('Body'))
 
     def _update_url_preview(self):
+        entered = self.url_entry.get_text().strip()
         raw_url = build_url_with_params(
-            self.url_entry.get_text(),
+            entered,
             self.params_editor.get_entries(),
         )
         resolved = substitute_variables(raw_url, self._environment_variables)
-        if resolved:
+        if resolved and resolved != entered:
             self.url_preview_label.set_text(f'{_("Resolved URL:")} {resolved}')
             self.url_preview_label.set_visible(True)
         else:
             self.url_preview_label.set_visible(False)
 
+    def _update_json_validation(self):
+        if self._get_selected_body_mode() != 'json':
+            self.json_status_label.set_visible(False)
+            highlight_error_line(self.body_buffer, None)
+            return
+        raw = self._get_body_text().strip()
+        if not raw:
+            self.json_status_label.set_visible(False)
+            highlight_error_line(self.body_buffer, None)
+            return
+        for css in ('status-ok', 'status-server-err'):
+            self.json_status_label.remove_css_class(css)
+        try:
+            json.loads(raw)
+        except json.JSONDecodeError as exc:
+            self.json_status_label.set_text(
+                _('Line {line}, Col {col}: {msg}').format(
+                    line=exc.lineno,
+                    col=exc.colno,
+                    msg=exc.msg,
+                )
+            )
+            self.json_status_label.add_css_class('status-server-err')
+            self.json_status_label.set_visible(True)
+            highlight_error_line(self.body_buffer, exc.lineno)
+        else:
+            self.json_status_label.set_text(_('Valid JSON'))
+            self.json_status_label.add_css_class('status-ok')
+            self.json_status_label.set_visible(True)
+            highlight_error_line(self.body_buffer, None)
+
     def _on_input_changed(self):
         self._update_url_preview()
+        self._update_json_validation()
         self._update_tab_badges()
         if self.error_banner.get_revealed():
             self.clear_error()
@@ -695,6 +793,24 @@ class RequestView(Gtk.Box):
         self.body_buffer.set_text(formatted)
         self.clear_error()
 
+    def _on_minify_json_clicked(self):
+        raw = self._get_body_text().strip()
+        if not raw:
+            return
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            self.show_error(
+                _('Invalid JSON (line {line}, column {col}): {msg}').format(
+                    line=exc.lineno,
+                    col=exc.colno,
+                    msg=exc.msg,
+                )
+            )
+            return
+        self.body_buffer.set_text(json.dumps(parsed, separators=(',', ':'), ensure_ascii=False))
+        self.clear_error()
+
     def _on_send_clicked(self):
         if self._is_sending:
             self.emit('cancel-requested')
@@ -709,6 +825,11 @@ class RequestView(Gtk.Box):
 
         self.clear_error()
         self.emit('send-requested', config)
+
+    def get_timeout_override(self) -> float | None:
+        """Return per-request timeout in seconds, or None to use global default."""
+        val = int(self.timeout_override_spin.get_value())
+        return float(val) if val > 0 else None
 
     def get_request_config(self) -> RequestConfig:
         """Build a RequestConfig dataclass from the current UI state."""

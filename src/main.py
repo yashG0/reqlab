@@ -98,6 +98,8 @@ class ReqlabApplication(Adw.Application):
         )
         scheme_action.connect('change-state', self.on_color_scheme_change_state)
         self.add_action(scheme_action)
+        if self.settings is not None and self.settings.get_boolean('code-ligatures'):
+            self.do_activate_ligatures = True
         self._load_css()
         self._apply_color_scheme(initial_scheme)
 
@@ -137,6 +139,8 @@ class ReqlabApplication(Adw.Application):
         if not win:
             logger.info('Creating main window')
             win = ReqlabWindow(application=self, settings=self.settings)
+            if self.settings is not None and self.settings.get_boolean('code-ligatures'):
+                win.add_css_class('code-ligatures')
         win.present()
 
     def on_about_action(self, *args):
@@ -146,7 +150,22 @@ class ReqlabApplication(Adw.Application):
             application_icon=APP_ID,
             developer_name='Yash Gaurkar',
             version=self.version,
-            comments=_('Explore. Test. Understand.\nA native Linux API testing workbench.'),
+            comments=_('Explore. Test. Understand.\nA native Linux REST API testing workbench.'),
+            website='https://github.com/yashG0/reqlab',
+            issue_url='https://github.com/yashG0/reqlab/issues',
+            license_type=Gtk.License.GPL_3_0,
+            release_notes_version=self.version,
+            release_notes=_(
+                '<p>UI/UX refinement release featuring:</p>'
+                '<ul>'
+                '<li>Semantic Libadwaita colors and text-only editor tabs.</li>'
+                '<li>Header bar request title with dirty indicator and New Tab button.</li>'
+                '<li>Save / Save As split button and per-request timeout override.</li>'
+                '<li>Collapsible Collections, History day grouping, Undo delete toasts, and overflow menus.</li>'
+                '<li>Response Copy Headers, Wrap toggle, Ctrl+F Find bar, and inline error page with Send Again.</li>'
+                '<li>Total wall-clock timeout deadline and Follow Redirects in Preferences.</li>'
+                '</ul>'
+            ),
             # Translators: Replace "translator-credits" with your name/username, and optionally an email or URL.
             translator_credits=_('translator-credits'),
             developers=['Yash Gaurkar'],
@@ -187,16 +206,42 @@ class ReqlabApplication(Adw.Application):
 
         theme_row.connect('notify::selected', on_theme_selected)
         appearance_group.add(theme_row)
+
+        ligatures_row = Adw.SwitchRow(
+            title=_('Code Ligatures'),
+            subtitle=_('Render programming ligatures (e.g. !=, ->) in code views'),
+            active=False,
+        )
+        if self.settings is not None:
+            ligatures_row.set_active(self.settings.get_boolean('code-ligatures'))
+
+            def on_ligatures_toggled(row, _p):
+                enabled = row.get_active()
+                self.settings.set_boolean('code-ligatures', enabled)
+                active_win = self.props.active_window
+                if active_win is not None:
+                    if enabled:
+                        active_win.add_css_class('code-ligatures')
+                    else:
+                        active_win.remove_css_class('code-ligatures')
+
+            ligatures_row.connect('notify::active', on_ligatures_toggled)
+        appearance_group.add(ligatures_row)
         page.add(appearance_group)
 
         network_group = Adw.PreferencesGroup(
             title=_('Networking'),
             description=_('Default HTTP client behavior.'),
         )
-        timeout_adj = Gtk.Adjustment(value=30, lower=0, upper=600, step_increment=5, page_increment=30)
+        limit_row = Adw.SwitchRow(
+            title=_('Limit Request Time'),
+            subtitle=_('Enforce a total wall-clock deadline per request'),
+            active=True,
+        )
+        timeout_adj = Gtk.Adjustment(value=30, lower=1, upper=600, step_increment=5, page_increment=30)
         timeout_row = Adw.SpinRow(
             title=_('Request Timeout (seconds)'),
-            subtitle=_('Set to 0 for no timeout limit'),
+            subtitle=_('Total deadline including connect, send, and read'),
             adjustment=timeout_adj,
         )
         redirects_row = Adw.SwitchRow(
@@ -205,8 +250,18 @@ class ReqlabApplication(Adw.Application):
             active=True,
         )
         if self.settings is not None:
+            limit_active = self.settings.get_boolean('limit-timeout')
+            limit_row.set_active(limit_active)
+            timeout_row.set_sensitive(limit_active)
             timeout_row.set_value(self.settings.get_int('request-timeout'))
             redirects_row.set_active(self.settings.get_boolean('follow-redirects'))
+
+            def on_limit_toggled(row, _p):
+                enabled = row.get_active()
+                self.settings.set_boolean('limit-timeout', enabled)
+                timeout_row.set_sensitive(enabled)
+
+            limit_row.connect('notify::active', on_limit_toggled)
             timeout_row.connect(
                 'notify::value',
                 lambda row, _p: self.settings.set_int('request-timeout', int(row.get_value())),
@@ -215,6 +270,7 @@ class ReqlabApplication(Adw.Application):
                 'notify::active',
                 lambda row, _p: self.settings.set_boolean('follow-redirects', row.get_active()),
             )
+        network_group.add(limit_row)
         network_group.add(timeout_row)
         network_group.add(redirects_row)
         page.add(network_group)

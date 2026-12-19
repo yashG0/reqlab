@@ -27,16 +27,26 @@
       <default>true</default>
       <summary>Sidebar visibility</summary>
     </key>
+    <key name="limit-timeout" type="b">
+      <default>true</default>
+      <summary>Limit request time</summary>
+      <description>Enforce a total deadline for HTTP requests.</description>
+    </key>
     <key name="request-timeout" type="i">
-      <range min="0" max="600"/>
+      <range min="1" max="600"/>
       <default>30</default>
       <summary>Default request timeout (seconds)</summary>
-      <description>Maximum time to wait for HTTP responses. Set to 0 for no limit.</description>
+      <description>Total wall-clock deadline for HTTP responses.</description>
     </key>
     <key name="follow-redirects" type="b">
       <default>true</default>
       <summary>Follow HTTP redirects</summary>
       <description>Automatically follow 3xx redirect responses.</description>
+    </key>
+    <key name="code-ligatures" type="b">
+      <default>false</default>
+      <summary>Enable code ligatures</summary>
+      <description>Render programming ligatures such as != and -&gt; in code views.</description>
     </key>
   </schema>
 </schemalist>

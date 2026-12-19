@@ -29,8 +29,32 @@ from ..database.repository import ReqLabRepository
 from ..services.export_service import export_collection_json, import_collection_json
 
 
+def _make_action_popover(items: list[tuple[str, object, bool]]) -> Gtk.Popover:
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    box.set_margin_top(4)
+    box.set_margin_bottom(4)
+    box.set_margin_start(4)
+    box.set_margin_end(4)
+
+    popover = Gtk.Popover()
+    popover.set_child(box)
+
+    for label, callback, destructive in items:
+        btn = Gtk.Button(label=label)
+        btn.add_css_class('flat')
+        if destructive:
+            btn.add_css_class('destructive-action')
+        child_label = btn.get_child()
+        if isinstance(child_label, Gtk.Label):
+            child_label.set_xalign(0)
+        btn.connect('clicked', lambda *_a, cb=callback: (popover.popdown(), cb()))
+        box.append(btn)
+
+    return popover
+
+
 class CollectionsView(Gtk.Box):
-    """Displays saved requests organized into collections and nested folders."""
+    """Displays saved requests organized into collapsible collections and folders."""
 
     __gsignals__ = {
         'open-request': (GObject.SignalFlags.RUN_FIRST, None, (object,)),
@@ -40,8 +64,10 @@ class CollectionsView(Gtk.Box):
     def __init__(self, repository: ReqLabRepository):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.repository = repository
+        self._collapsed_ids: set[int] = set()
 
         self._build_toolbar()
+
         self._stack = Gtk.Stack()
         self._stack.set_vexpand(True)
         self.append(self._stack)
@@ -50,10 +76,11 @@ class CollectionsView(Gtk.Box):
         empty.set_icon_name('folder-symbolic')
         empty.set_title(_('No Saved Requests Yet'))
         empty.set_description(
-            _('Create a collection or click Save in the Request view to store requests.')
+            _('Create a collection or save a request to organize your APIs.')
         )
         empty_btn = Gtk.Button(label=_('Create Collection'))
         empty_btn.add_css_class('pill')
+        empty_btn.add_css_class('suggested-action')
         empty_btn.set_halign(Gtk.Align.CENTER)
         empty_btn.connect('clicked', lambda *_: self._prompt_new_collection(parent_id=None))
         empty.set_child(empty_btn)
@@ -64,10 +91,11 @@ class CollectionsView(Gtk.Box):
         scrolled.set_vexpand(True)
 
         self._content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-        self._content_box.set_margin_top(16)
+        self._content_box.set_margin_top(12)
         self._content_box.set_margin_bottom(16)
         self._content_box.set_margin_start(16)
         self._content_box.set_margin_end(16)
+        self._content_box.set_valign(Gtk.Align.START)
         clamp = Adw.Clamp(maximum_size=820, child=self._content_box)
         scrolled.set_child(clamp)
         self._stack.add_named(scrolled, 'list')
@@ -76,39 +104,67 @@ class CollectionsView(Gtk.Box):
 
     def _build_toolbar(self):
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bar.set_margin_top(12)
-        bar.set_margin_bottom(12)
+        bar.set_margin_top(8)
+        bar.set_margin_bottom(8)
         bar.set_margin_start(16)
         bar.set_margin_end(16)
 
-        title = Gtk.Label(label=_('Saved Collections & Requests'), xalign=0)
-        title.add_css_class('heading')
-        title.set_hexpand(True)
-        bar.append(title)
+        self._search_toggle = Gtk.ToggleButton()
+        self._search_toggle.set_icon_name('edit-find-symbolic')
+        self._search_toggle.add_css_class('flat')
+        self._search_toggle.set_tooltip_text(_('Search collections (Ctrl+F)'))
+        self._search_toggle.update_property([Gtk.AccessibleProperty.LABEL], [_('Search collections')])
+        bar.append(self._search_toggle)
 
-        self._search_entry = Gtk.SearchEntry()
-        self._search_entry.set_placeholder_text(_('Search collections…'))
-        self._search_entry.connect('search-changed', lambda *_: self.refresh())
-        bar.append(self._search_entry)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        bar.append(spacer)
 
-        import_btn = Gtk.Button(label=_('Import'))
-        import_btn.connect('clicked', lambda *_: self._on_import_clicked())
-        bar.append(import_btn)
-
-        export_btn = Gtk.Button(label=_('Export'))
-        export_btn.connect('clicked', lambda *_: self._on_export_clicked())
-        bar.append(export_btn)
-
-        new_btn = Gtk.Button()
+        self._new_btn = Gtk.Button()
         new_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         new_content.append(Gtk.Image.new_from_icon_name('folder-new-symbolic'))
         new_content.append(Gtk.Label(label=_('New Collection')))
-        new_btn.set_child(new_content)
-        new_btn.connect('clicked', lambda *_: self._prompt_new_collection(parent_id=None))
-        bar.append(new_btn)
+        self._new_btn.set_child(new_content)
+        self._new_btn.connect('clicked', lambda *_: self._prompt_new_collection(parent_id=None))
+        bar.append(self._new_btn)
 
-        self.append(bar)
+        overflow_btn = Gtk.MenuButton()
+        overflow_btn.set_icon_name('view-more-symbolic')
+        overflow_btn.add_css_class('flat')
+        overflow_btn.set_tooltip_text(_('Collection Actions'))
+        overflow_btn.set_popover(
+            _make_action_popover([
+                (_('Import Collections…'), self._on_import_clicked, False),
+                (_('Export Collections…'), self._on_export_clicked, False),
+            ])
+        )
+        bar.append(overflow_btn)
+
+        bar_clamp = Adw.Clamp(maximum_size=820, child=bar)
+        self.append(bar_clamp)
+
+        # Collapsible search bar
+        self._search_bar = Gtk.SearchBar()
+        self._search_bar.bind_property(
+            'search-mode-enabled',
+            self._search_toggle,
+            'active',
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
+        )
+        self._search_entry = Gtk.SearchEntry()
+        self._search_entry.set_placeholder_text(_('Filter by name, method, or URL…'))
+        self._search_entry.set_hexpand(True)
+        self._search_entry.connect('search-changed', lambda *_: self.refresh())
+        self._search_bar.set_child(Adw.Clamp(maximum_size=820, child=self._search_entry))
+        self._search_bar.connect_entry(self._search_entry)
+        self.append(self._search_bar)
+
         self.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+    def toggle_search(self):
+        """Show and focus the collection search bar."""
+        self._search_bar.set_search_mode(True)
+        self._search_entry.grab_focus()
 
     def refresh(self):
         """Reload collections and saved requests from SQLite."""
@@ -117,15 +173,28 @@ class CollectionsView(Gtk.Box):
 
         collections = self.repository.list_collections()
         requests = self.repository.list_requests()
-        query = self._search_entry.get_text().strip().lower() if hasattr(self, '_search_entry') else ''
+        has_any = bool(collections or requests)
+        self._new_btn.set_visible(has_any)
+
+        query = self._search_entry.get_text().strip().lower()
         if query:
             requests = [
                 r for r in requests
                 if query in r.name.lower() or query in r.method.lower() or query in r.url.lower()
             ]
 
-        if not collections and not requests:
+        if not has_any:
             self._stack.set_visible_child_name('empty')
+            return
+
+        if query and not requests:
+            no_match = Adw.StatusPage(
+                icon_name='edit-find-symbolic',
+                title=_('No Matching Requests'),
+                description=_('No saved requests match "{query}".').format(query=query),
+            )
+            self._content_box.append(no_match)
+            self._stack.set_visible_child_name('list')
             return
 
         by_parent: dict[int | None, list[Collection]] = {}
@@ -136,11 +205,9 @@ class CollectionsView(Gtk.Box):
         for req in requests:
             reqs_by_col.setdefault(req.collection_id, []).append(req)
 
-        # Render collection hierarchy (top-level collections and nested folders)
         for root_col in by_parent.get(None, []):
             self._render_collection(root_col, by_parent, reqs_by_col, depth=0)
 
-        # Render ungrouped requests
         ungrouped = reqs_by_col.get(None, [])
         if ungrouped:
             group = Adw.PreferencesGroup(title=_('Unsorted Requests'))
@@ -150,6 +217,13 @@ class CollectionsView(Gtk.Box):
 
         self._stack.set_visible_child_name('list')
 
+    def _toggle_collapsed(self, collection_id: int):
+        if collection_id in self._collapsed_ids:
+            self._collapsed_ids.discard(collection_id)
+        else:
+            self._collapsed_ids.add(collection_id)
+        self.refresh()
+
     def _render_collection(
         self,
         col: Collection,
@@ -157,45 +231,50 @@ class CollectionsView(Gtk.Box):
         reqs_by_col: dict[int | None, list[SavedRequest]],
         depth: int,
     ):
+        is_collapsed = col.id in self._collapsed_ids
         group = Adw.PreferencesGroup(title=GLib.markup_escape_text(col.name))
         if depth > 0:
             group.set_margin_start(min(depth, 4) * 20)
 
-        header_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        header_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
 
-        folder_btn = Gtk.Button.new_from_icon_name('folder-new-symbolic')
-        folder_btn.add_css_class('flat')
-        folder_btn.set_tooltip_text(_('New Subfolder'))
-        folder_btn.connect('clicked', lambda *_, cid=col.id: self._prompt_new_collection(parent_id=cid))
-        header_actions.append(folder_btn)
+        chevron_icon = 'pan-end-symbolic' if is_collapsed else 'pan-down-symbolic'
+        collapse_btn = Gtk.Button.new_from_icon_name(chevron_icon)
+        collapse_btn.add_css_class('flat')
+        collapse_btn.set_tooltip_text(_('Expand') if is_collapsed else _('Collapse'))
+        collapse_btn.connect('clicked', lambda *_, cid=col.id: self._toggle_collapsed(cid))
+        header_actions.append(collapse_btn)
 
-        rename_btn = Gtk.Button.new_from_icon_name('document-edit-symbolic')
-        rename_btn.add_css_class('flat')
-        rename_btn.set_tooltip_text(_('Rename Collection'))
-        rename_btn.connect('clicked', lambda *_, c=col: self._prompt_rename_collection(c))
-        header_actions.append(rename_btn)
-
-        del_btn = Gtk.Button.new_from_icon_name('edit-delete-symbolic')
-        del_btn.add_css_class('flat')
-        del_btn.set_tooltip_text(_('Delete Collection'))
-        del_btn.connect('clicked', lambda *_, c=col: self._confirm_delete_collection(c))
-        header_actions.append(del_btn)
+        col_menu_btn = Gtk.MenuButton()
+        col_menu_btn.set_icon_name('view-more-symbolic')
+        col_menu_btn.add_css_class('flat')
+        col_menu_btn.set_tooltip_text(_('Collection Actions'))
+        col_menu_btn.set_popover(
+            _make_action_popover([
+                (_('New Subfolder'), lambda cid=col.id: self._prompt_new_collection(parent_id=cid), False),
+                (_('Rename'), lambda c=col: self._prompt_rename_collection(c), False),
+                (_('Delete…'), lambda c=col: self._confirm_delete_collection(c), True),
+            ])
+        )
+        header_actions.append(col_menu_btn)
 
         group.set_header_suffix(header_actions)
 
-        col_reqs = reqs_by_col.get(col.id, [])
-        if col_reqs:
-            for req in col_reqs:
-                group.add(self._build_request_row(req))
-        elif not by_parent.get(col.id):
-            empty_row = Adw.ActionRow(title=_('Empty collection'))
-            empty_row.add_css_class('dim-label')
-            group.add(empty_row)
+        if not is_collapsed:
+            col_reqs = reqs_by_col.get(col.id, [])
+            if col_reqs:
+                for req in col_reqs:
+                    group.add(self._build_request_row(req))
+            elif not by_parent.get(col.id):
+                empty_row = Adw.ActionRow(title=_('Empty collection'))
+                empty_row.add_css_class('dim-label')
+                group.add(empty_row)
 
         self._content_box.append(group)
 
-        for child_col in by_parent.get(col.id, []):
-            self._render_collection(child_col, by_parent, reqs_by_col, depth=depth + 1)
+        if not is_collapsed:
+            for child_col in by_parent.get(col.id, []):
+                self._render_collection(child_col, by_parent, reqs_by_col, depth=depth + 1)
 
     def _build_request_row(self, req: SavedRequest) -> Adw.ActionRow:
         row = Adw.ActionRow(
@@ -206,6 +285,7 @@ class CollectionsView(Gtk.Box):
         row.connect('activated', lambda *_, r=req: self.emit('open-request', r))
 
         method_badge = Gtk.Label(label=req.method)
+        method_badge.add_css_class('code')
         method_badge.add_css_class(f'method-{req.method.lower()}')
         method_badge.set_valign(Gtk.Align.CENTER)
         method_badge.set_width_chars(7)
@@ -217,32 +297,13 @@ class CollectionsView(Gtk.Box):
         menu_btn.add_css_class('flat')
         menu_btn.set_valign(Gtk.Align.CENTER)
         menu_btn.set_tooltip_text(_('Request Actions'))
-
-        popover_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        popover_box.set_margin_top(4)
-        popover_box.set_margin_bottom(4)
-        popover_box.set_margin_start(4)
-        popover_box.set_margin_end(4)
-
-        popover = Gtk.Popover()
-        popover.set_child(popover_box)
-
-        def add_menu_item(label: str, callback, destructive: bool = False):
-            btn = Gtk.Button(label=label)
-            btn.add_css_class('flat')
-            if destructive:
-                btn.add_css_class('destructive-action')
-            child_label = btn.get_child()
-            if isinstance(child_label, Gtk.Label):
-                child_label.set_xalign(0)
-            btn.connect('clicked', lambda *_: (popover.popdown(), callback()))
-            popover_box.append(btn)
-
-        add_menu_item(_('Rename'), lambda r=req: self._prompt_rename_request(r))
-        add_menu_item(_('Duplicate'), lambda rid=req.id: self._duplicate_request(rid))
-        add_menu_item(_('Delete'), lambda r=req: self._confirm_delete_request(r), destructive=True)
-
-        menu_btn.set_popover(popover)
+        menu_btn.set_popover(
+            _make_action_popover([
+                (_('Rename'), lambda r=req: self._prompt_rename_request(r), False),
+                (_('Duplicate'), lambda rid=req.id: self._duplicate_request(rid), False),
+                (_('Delete…'), lambda r=req: self._confirm_delete_request(r), True),
+            ])
+        )
         row.add_suffix(menu_btn)
 
         return row

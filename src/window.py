@@ -34,7 +34,7 @@ from .database.repository import ReqLabRepository
 from .services.export_service import export_request_to_curl, parse_curl
 from .services.secret_service import SecretService
 from .views.collections_view import CollectionsView
-from .views.environments_view import EnvironmentsView
+from .views.environments_view import EnvironmentsView, resolve_environment_variables
 from .views.history_view import HistoryView
 from .views.request_view import RequestView
 
@@ -86,12 +86,13 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
         self.history_view = HistoryView(self.repository)
         self.history_view.connect('open-history', self._on_open_history_entry)
+        self.history_view.connect('save-history-to-collection', self._on_save_history_to_collection)
         self.history_view.connect('go-to-request', lambda *_: self.sidebar_list.select_row(self.row_requests))
         self.history_view.connect('toast', lambda _v, msg: self.show_toast(msg))
         self.history_view.connect('toast-undo', self._on_toast_undo)
         self.history_container.set_child(self.history_view)
 
-        self.environments_view = EnvironmentsView(self.repository)
+        self.environments_view = EnvironmentsView(self.repository, secrets=self.secrets)
         self.environments_view.connect('environments-changed', lambda *_: self._refresh_env_dropdown())
         self.environments_view.connect('toast', lambda _v, msg: self.show_toast(msg))
         self.environments_container.set_child(self.environments_view)
@@ -265,6 +266,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             return
         state['dirty'] = True
         self._refresh_tab_label(page)
+        if page == self.request_tab_view.get_selected_page():
+            self._update_header_subtitle()
 
     def _on_tab_setup_menu(self, _tab_view: Adw.TabView, page: Adw.TabPage | None):
         if page is not None:
@@ -282,6 +285,14 @@ class ReqlabWindow(Adw.ApplicationWindow):
             view.focus_url()
 
     def _on_find_response_action(self, _action, _param):
+        row = self.sidebar_list.get_selected_row()
+        page_name = row.get_name() if row is not None else 'requests'
+        if page_name == 'collections':
+            self.collections_view.toggle_search()
+            return
+        if page_name == 'history':
+            self.history_view.toggle_search()
+            return
         _page, view = self._get_active_tab()
         if view is not None:
             view.toggle_response_search()
@@ -339,10 +350,28 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if row is None or row.get_name() != 'requests':
             self.header_title.set_subtitle('')
             return
-        page, _view = self._get_active_tab()
+        page, view = self._get_active_tab()
         state = self._tab_state.get(page) if page is not None else None
         saved = state.get('saved_request') if state else None
-        self.header_title.set_subtitle(saved.name if saved is not None else '')
+        dirty_prefix = '• ' if (state and state.get('dirty')) else ''
+        if saved is not None:
+            self.header_title.set_title(f'{dirty_prefix}{saved.name}')
+            col_label = _('Unsorted')
+            if saved.collection_id is not None:
+                for col in self.repository.list_collections():
+                    if col.id == saved.collection_id:
+                        col_label = col.name
+                        break
+            self.header_title.set_subtitle(col_label)
+        elif view is not None:
+            cfg = view.get_request_config()
+            self.header_title.set_title(
+                f'{dirty_prefix}{self._format_tab_title(cfg.method, cfg.url)}'
+            )
+            self.header_title.set_subtitle(_('Not saved'))
+        else:
+            self.header_title.set_title(_('New Request'))
+            self.header_title.set_subtitle('')
 
     def _on_save_action(self, _action, _param):
         _page, view = self._get_active_tab()
@@ -378,7 +407,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 Gtk.StringList.new([label for _, label in self._env_options])
             )
             self.env_dropdown.set_selected(active_idx)
-            self._broadcast_env_vars(active_vars)
+            self._broadcast_env_vars(resolve_environment_variables(active_vars, self.secrets))
         finally:
             self._updating_env_dropdown = False
 
@@ -398,7 +427,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
             env_id = self._env_options[idx][0]
             self.repository.set_active_environment(env_id)
             active_env = self.repository.get_active_environment()
-            self._broadcast_env_vars({} if active_env is None else active_env.variables)
+            self._broadcast_env_vars(
+                {} if active_env is None else resolve_environment_variables(active_env.variables, self.secrets)
+            )
             self.environments_view.refresh()
 
     def _on_close_request(self, _window):
@@ -436,7 +467,11 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
     def _resolve_for_send(self, view: RequestView, config: RequestConfig) -> tuple[RequestConfig, dict]:
         active_env = self.repository.get_active_environment()
-        variables = {} if active_env is None else active_env.variables
+        variables = (
+            {}
+            if active_env is None
+            else resolve_environment_variables(active_env.variables, self.secrets)
+        )
 
         resolved = resolve_request_config(config, variables)
         auth_with_secrets = view.get_auth_config(include_secrets=True)
@@ -474,11 +509,15 @@ class ReqlabWindow(Adw.ApplicationWindow):
         def on_error(err: RequestError):
             GLib.idle_add(self._handle_request_error, page, view, request_id, config, non_secret_auth, err)
 
-        timeout_seconds = (
-            float(self.settings.get_int('request-timeout'))
-            if self.settings is not None
-            else 30.0
-        )
+        override_timeout = view.get_timeout_override()
+        if override_timeout is not None:
+            timeout_seconds = override_timeout
+        elif self.settings is not None and not self.settings.get_boolean('limit-timeout'):
+            timeout_seconds = 0.0
+        elif self.settings is not None:
+            timeout_seconds = float(self.settings.get_int('request-timeout'))
+        else:
+            timeout_seconds = 30.0
         follow_redirects = (
             self.settings.get_boolean('follow-redirects')
             if self.settings is not None
@@ -730,13 +769,24 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
     def _on_open_history_entry(self, _view, entry: HistoryEntry):
         self._create_request_tab(
-            title=f'{entry.method} {entry.url[:24]}'.strip(),
+            title=self._format_tab_title(entry.method, entry.url),
             config=entry.to_request_config(),
             saved=None,
             auth_config=entry.auth_config,
             secret_value=None,
         )
         self.sidebar_list.select_row(self.row_requests)
+
+    def _on_save_history_to_collection(self, _view, entry: HistoryEntry):
+        page, view = self._create_request_tab(
+            title=self._format_tab_title(entry.method, entry.url),
+            config=entry.to_request_config(),
+            saved=None,
+            auth_config=entry.auth_config,
+            secret_value=None,
+        )
+        self.sidebar_list.select_row(self.row_requests)
+        self._prompt_save_dialog(page, view, entry.to_request_config())
 
     # --- cURL import / export ---
 

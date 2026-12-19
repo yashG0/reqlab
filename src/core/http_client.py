@@ -52,6 +52,12 @@ class ResponseData:
     size_bytes: int
     url: str
     http_version: str = ''
+    redirect_count: int = 0
+    redirect_urls: list[str] = None  # type: ignore[assignment]
+
+    def __post_init__(self):
+        if self.redirect_urls is None:
+            self.redirect_urls = []
 
 
 class RequestError(Exception):
@@ -227,7 +233,18 @@ class HttpClient:
                 timeout=effective_timeout,
                 follow_redirects=follow_redirects,
             ) as client:
-                response = await client.request(**req_kwargs)
+                if effective_timeout is not None:
+                    async with asyncio.timeout(effective_timeout):
+                        response = await client.request(**req_kwargs)
+                else:
+                    response = await client.request(**req_kwargs)
+        except TimeoutError as exc:
+            logger.warning('Request deadline exceeded: %s %s', req_kwargs['method'], req_kwargs['url'])
+            raise RequestError(
+                error_type='timeout',
+                message=f'Request timed out after {effective_timeout:g}s (total deadline).',
+                details=str(exc),
+            ) from exc
         except asyncio.CancelledError as exc:
             logger.info('Request cancelled: %s %s', req_kwargs['method'], req_kwargs['url'])
             raise RequestError(error_type='cancelled', message='Request cancelled.') from exc
@@ -272,6 +289,7 @@ class HttpClient:
             elapsed_ms,
         )
 
+        redirect_urls = [str(r.url) for r in getattr(response, 'history', [])]
         return ResponseData(
             status_code=response.status_code,
             reason_phrase=response.reason_phrase,
@@ -283,6 +301,8 @@ class HttpClient:
             size_bytes=len(body_bytes),
             url=str(response.url),
             http_version=response.http_version,
+            redirect_count=len(redirect_urls),
+            redirect_urls=redirect_urls,
         )
 
     def send_in_background(

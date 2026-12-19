@@ -17,10 +17,12 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""HTTP response inspection view with find, wrap toggle, copy headers, and error page."""
+"""Compact 2-row HTTP response inspection view."""
 
 import logging
+import re
 from gettext import gettext as _
+from urllib.parse import urlsplit
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
@@ -41,6 +43,29 @@ ERROR_TITLES = {
     'http': 'HTTP Error',
     'dependency': 'Missing Dependency',
 }
+
+
+def _derive_save_filename(response: ResponseData, parsed: ParsedResponse | None) -> str:
+    """Extract filename from Content-Disposition header or derive from URL path."""
+    for key, value in response.headers:
+        if key.lower() == 'content-disposition':
+            match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', value, re.IGNORECASE)
+            if match:
+                return match.group(1).strip()
+
+    path = urlsplit(response.url).path.rstrip('/')
+    base = path.split('/')[-1] if path else ''
+    if base and '.' in base:
+        return base
+
+    ext = 'json' if (parsed and parsed.is_json) else 'txt'
+    if parsed and parsed.is_binary:
+        ext = 'bin'
+    elif 'html' in response.content_type.lower():
+        ext = 'html'
+    elif 'xml' in response.content_type.lower():
+        ext = 'xml'
+    return f'{base}.{ext}' if base else f'response.{ext}'
 
 
 class ResponseView(Gtk.Box):
@@ -124,36 +149,52 @@ class ResponseView(Gtk.Box):
     def _build_response_page(self):
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
-        # Status bar
-        status_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        status_bar.set_margin_top(8)
-        status_bar.set_margin_bottom(8)
+        # Row 1: Status chip (clickable for details) · duration · size · type · actions
+        status_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        status_bar.set_margin_top(6)
+        status_bar.set_margin_bottom(6)
         status_bar.set_margin_start(12)
         status_bar.set_margin_end(12)
 
-        status_chip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        status_chip.add_css_class('status-badge')
-        self.status_chip = status_chip
+        self.status_menu_btn = Gtk.MenuButton()
+        self.status_menu_btn.add_css_class('status-badge')
+        self.status_menu_btn.add_css_class('numeric')
+        self.status_menu_btn.add_css_class('flat')
+        self.status_menu_btn.set_tooltip_text(_('Click for response details'))
+        chip_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.status_icon = Gtk.Image()
         self.status_icon.set_pixel_size(14)
-        status_chip.append(self.status_icon)
+        chip_box.append(self.status_icon)
         self.status_label = Gtk.Label()
-        self.status_label.set_selectable(True)
-        status_chip.append(self.status_label)
-        status_bar.append(status_chip)
+        chip_box.append(self.status_label)
+        self.status_menu_btn.set_child(chip_box)
+
+        self._details_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        self._details_label.set_margin_top(8)
+        self._details_label.set_margin_bottom(8)
+        self._details_label.set_margin_start(10)
+        self._details_label.set_margin_end(10)
+        self._details_label.set_max_width_chars(56)
+        details_popover = Gtk.Popover()
+        details_popover.set_child(self._details_label)
+        self.status_menu_btn.set_popover(details_popover)
+        status_bar.append(self.status_menu_btn)
 
         self.duration_label = Gtk.Label()
-        self.duration_label.add_css_class('dim-label')
+        self.duration_label.add_css_class('meta-label')
+        self.duration_label.add_css_class('numeric')
+        self.duration_label.set_tooltip_text(_('Total time (send + headers + body download)'))
         status_bar.append(self.duration_label)
 
         self.size_label = Gtk.Label()
-        self.size_label.add_css_class('dim-label')
+        self.size_label.add_css_class('meta-label')
+        self.size_label.add_css_class('numeric')
         status_bar.append(self.size_label)
 
-        self.assertions_badge = Gtk.Label()
-        self.assertions_badge.add_css_class('status-badge')
-        self.assertions_badge.set_visible(False)
-        status_bar.append(self.assertions_badge)
+        self.content_type_label = Gtk.Label()
+        self.content_type_label.add_css_class('meta-label')
+        self.content_type_label.set_ellipsize(3)  # END
+        status_bar.append(self.content_type_label)
 
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
@@ -163,12 +204,14 @@ class ResponseView(Gtk.Box):
         self.find_button.set_icon_name('edit-find-symbolic')
         self.find_button.add_css_class('flat')
         self.find_button.set_tooltip_text(_('Find in response (Ctrl+F)'))
+        self.find_button.update_property([Gtk.AccessibleProperty.LABEL], [_('Find in response')])
         status_bar.append(self.find_button)
 
         self.copy_button = Gtk.Button()
         self.copy_button.set_icon_name('edit-copy-symbolic')
         self.copy_button.add_css_class('flat')
-        self.copy_button.set_tooltip_text(_('Copy response body'))
+        self.copy_button.set_tooltip_text(_('Copy active tab (body or headers)'))
+        self.copy_button.update_property([Gtk.AccessibleProperty.LABEL], [_('Copy response')])
         self.copy_button.connect('clicked', lambda *_: self._on_copy_clicked())
         status_bar.append(self.copy_button)
 
@@ -176,6 +219,7 @@ class ResponseView(Gtk.Box):
         self.save_button.set_icon_name('document-save-symbolic')
         self.save_button.add_css_class('flat')
         self.save_button.set_tooltip_text(_('Save response body to file'))
+        self.save_button.update_property([Gtk.AccessibleProperty.LABEL], [_('Save response body')])
         self.save_button.connect('clicked', lambda *_: self._on_save_clicked())
         status_bar.append(self.save_button)
 
@@ -185,8 +229,9 @@ class ResponseView(Gtk.Box):
         self.notice_banner.set_revealed(False)
         container.append(self.notice_banner)
 
-        # Tabs: Body / Headers / Assertions
-        self.view_stack = Adw.ViewStack()
+        # Row 2: Merged tabs + body controls (saves an entire row of chrome)
+        self.view_stack = Gtk.Stack()
+        self.view_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
 
         body_tab = self._build_body_tab()
         self.view_stack.add_titled(body_tab, 'body', _('Body'))
@@ -196,34 +241,27 @@ class ResponseView(Gtk.Box):
 
         assertions_tab = self._build_assertions_tab()
         self.assertions_page = self.view_stack.add_titled(assertions_tab, 'assertions', _('Assertions'))
+        self.assertions_page.set_visible(False)
 
-        switcher = Adw.ViewSwitcher()
+        tab_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        tab_row.set_margin_start(12)
+        tab_row.set_margin_end(12)
+        tab_row.set_margin_top(2)
+        tab_row.set_margin_bottom(0)
+
+        switcher = Gtk.StackSwitcher()
         switcher.set_stack(self.view_stack)
-        switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
-        switcher.set_halign(Gtk.Align.START)
-        switcher.set_margin_start(12)
-        switcher.set_margin_top(4)
-        switcher.set_margin_bottom(4)
+        switcher.add_css_class('tab-switcher')
+        tab_row.append(switcher)
 
-        container.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        container.append(switcher)
-        container.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        container.append(self.view_stack)
+        row_spacer = Gtk.Box()
+        row_spacer.set_hexpand(True)
+        tab_row.append(row_spacer)
 
-        self._stack.add_named(container, 'response')
-
-    def _build_body_tab(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_margin_top(8)
-        box.set_margin_bottom(8)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-
-        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-
+        self.body_controls_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         mode_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         mode_bar.add_css_class('linked')
-        mode_bar.set_halign(Gtk.Align.START)
+        mode_bar.add_css_class('mode-switcher')
 
         self.formatted_btn = Gtk.ToggleButton(label=_('Formatted'))
         self.formatted_btn.set_active(True)
@@ -233,20 +271,43 @@ class ResponseView(Gtk.Box):
         self.raw_btn = Gtk.ToggleButton(label=_('Raw'))
         self.raw_btn.set_group(self.formatted_btn)
         mode_bar.append(self.raw_btn)
-        toolbar.append(mode_bar)
+        self.body_controls_box.append(mode_bar)
 
-        spacer = Gtk.Box()
-        spacer.set_hexpand(True)
-        toolbar.append(spacer)
-
-        self.wrap_toggle = Gtk.ToggleButton(label=_('Wrap'))
+        self.wrap_toggle = Gtk.ToggleButton()
+        self.wrap_toggle.set_icon_name('view-wrapped-symbolic')
         self.wrap_toggle.set_active(True)
         self.wrap_toggle.add_css_class('flat')
+        self.wrap_toggle.add_css_class('wrap-toggle')
         self.wrap_toggle.set_tooltip_text(_('Toggle line wrapping'))
+        self.wrap_toggle.update_property([Gtk.AccessibleProperty.LABEL], [_('Toggle line wrapping')])
         self.wrap_toggle.connect('toggled', self._on_wrap_toggled)
-        toolbar.append(self.wrap_toggle)
+        self.body_controls_box.append(self.wrap_toggle)
 
-        box.append(toolbar)
+        tab_row.append(self.body_controls_box)
+
+        self.view_stack.connect('notify::visible-child-name', self._on_response_tab_changed)
+
+        container.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        container.append(tab_row)
+        container.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        container.append(self.view_stack)
+
+        self._stack.add_named(container, 'response')
+
+    def _on_response_tab_changed(self, _stack, _pspec):
+        is_body = self.view_stack.get_visible_child_name() == 'body'
+        self.body_controls_box.set_visible(is_body)
+        if is_body:
+            self.copy_button.set_tooltip_text(_('Copy response body'))
+        elif self.view_stack.get_visible_child_name() == 'headers':
+            self.copy_button.set_tooltip_text(_('Copy all response headers'))
+
+    def _build_body_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(6)
+        box.set_margin_bottom(8)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
 
         # Find bar
         self.search_bar = Gtk.SearchBar()
@@ -307,27 +368,6 @@ class ResponseView(Gtk.Box):
         return box
 
     def _build_headers_tab(self) -> Gtk.Widget:
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        outer.set_margin_top(8)
-        outer.set_margin_bottom(8)
-        outer.set_margin_start(12)
-        outer.set_margin_end(12)
-
-        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        spacer = Gtk.Box()
-        spacer.set_hexpand(True)
-        toolbar.append(spacer)
-
-        copy_headers_btn = Gtk.Button()
-        btn_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_content.append(Gtk.Image.new_from_icon_name('edit-copy-symbolic'))
-        btn_content.append(Gtk.Label(label=_('Copy Headers')))
-        copy_headers_btn.set_child(btn_content)
-        copy_headers_btn.add_css_class('flat')
-        copy_headers_btn.connect('clicked', lambda *_: self._on_copy_headers_clicked())
-        toolbar.append(copy_headers_btn)
-        outer.append(toolbar)
-
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scrolled.set_vexpand(True)
@@ -335,16 +375,19 @@ class ResponseView(Gtk.Box):
         self.headers_list = Gtk.ListBox()
         self.headers_list.set_selection_mode(Gtk.SelectionMode.NONE)
         self.headers_list.add_css_class('boxed-list')
+        self.headers_list.set_margin_top(8)
+        self.headers_list.set_margin_bottom(8)
+        self.headers_list.set_margin_start(12)
+        self.headers_list.set_margin_end(12)
 
         placeholder = Gtk.Label(label=_('No response headers.'))
         placeholder.add_css_class('dim-label')
-        placeholder.set_margin_top(24)
-        placeholder.set_margin_bottom(24)
+        placeholder.set_margin_top(16)
+        placeholder.set_margin_bottom(16)
         self.headers_list.set_placeholder(placeholder)
 
         scrolled.set_child(self.headers_list)
-        outer.append(scrolled)
-        return outer
+        return scrolled
 
     def _build_assertions_tab(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
@@ -354,15 +397,15 @@ class ResponseView(Gtk.Box):
         self.assertions_list = Gtk.ListBox()
         self.assertions_list.set_selection_mode(Gtk.SelectionMode.NONE)
         self.assertions_list.add_css_class('boxed-list')
-        self.assertions_list.set_margin_top(12)
-        self.assertions_list.set_margin_bottom(12)
+        self.assertions_list.set_margin_top(8)
+        self.assertions_list.set_margin_bottom(8)
         self.assertions_list.set_margin_start(12)
         self.assertions_list.set_margin_end(12)
 
         placeholder = Gtk.Label(label=_('No assertions configured.'))
         placeholder.add_css_class('dim-label')
-        placeholder.set_margin_top(24)
-        placeholder.set_margin_bottom(24)
+        placeholder.set_margin_top(16)
+        placeholder.set_margin_bottom(16)
         self.assertions_list.set_placeholder(placeholder)
 
         scrolled.set_child(self.assertions_list)
@@ -372,21 +415,17 @@ class ResponseView(Gtk.Box):
         while (child := self.assertions_list.get_first_child()) is not None:
             self.assertions_list.remove(child)
 
-        for css in ('status-ok', 'status-server-err'):
-            self.assertions_badge.remove_css_class(css)
-
         if not results:
-            self.assertions_badge.set_visible(False)
+            self.assertions_page.set_visible(False)
+            self.assertions_page.set_title(_('Assertions'))
             return
 
         passed_count = sum(1 for r in results if r.passed)
         total_count = len(results)
-        all_passed = passed_count == total_count
-        self.assertions_badge.set_text(
-            _('{passed}/{total} passed').format(passed=passed_count, total=total_count)
+        self.assertions_page.set_visible(True)
+        self.assertions_page.set_title(
+            _('Assertions ({p}/{t})').format(p=passed_count, t=total_count)
         )
-        self.assertions_badge.add_css_class('status-ok' if all_passed else 'status-server-err')
-        self.assertions_badge.set_visible(True)
 
         for res in results:
             rule = res.rule
@@ -484,19 +523,19 @@ class ResponseView(Gtk.Box):
 
     def _update_status_badge(self, status_code: int, reason_phrase: str):
         for css in STATUS_CSS_CLASSES:
-            self.status_chip.remove_css_class(css)
+            self.status_menu_btn.remove_css_class(css)
 
         if 200 <= status_code < 300:
-            self.status_chip.add_css_class('status-ok')
-            self.status_icon.set_from_icon_name('emblem-ok-symbolic')
+            self.status_menu_btn.add_css_class('status-ok')
+            self.status_icon.set_from_icon_name('object-select-symbolic')
         elif 300 <= status_code < 400:
-            self.status_chip.add_css_class('status-redirect')
+            self.status_menu_btn.add_css_class('status-redirect')
             self.status_icon.set_from_icon_name('mail-forward-symbolic')
         elif 400 <= status_code < 500:
-            self.status_chip.add_css_class('status-client-err')
+            self.status_menu_btn.add_css_class('status-client-err')
             self.status_icon.set_from_icon_name('dialog-warning-symbolic')
         else:
-            self.status_chip.add_css_class('status-server-err')
+            self.status_menu_btn.add_css_class('status-server-err')
             self.status_icon.set_from_icon_name('dialog-error-symbolic')
 
         text = f'{status_code} {reason_phrase}'.strip()
@@ -506,6 +545,10 @@ class ResponseView(Gtk.Box):
         while (child := self.headers_list.get_first_child()) is not None:
             self.headers_list.remove(child)
 
+        self.headers_page.set_title(
+            _('Headers ({n})').format(n=len(headers)) if headers else _('Headers')
+        )
+
         for key, value in headers:
             row = Adw.ActionRow(title=GLib.markup_escape_text(key))
             row.set_subtitle(GLib.markup_escape_text(value))
@@ -513,19 +556,20 @@ class ResponseView(Gtk.Box):
             row.add_css_class('property')
             self.headers_list.append(row)
 
-    def _on_copy_headers_clicked(self):
-        if self._current_response is None or not self._current_response.headers:
-            self.emit('toast', _('No headers to copy.'))
-            return
-        text = '\n'.join(f'{k}: {v}' for k, v in self._current_response.headers)
-        display = Gdk.Display.get_default()
-        if display is not None:
-            display.get_clipboard().set(text)
-            self.emit('toast', _('Response headers copied to clipboard.'))
-
     def _on_copy_clicked(self):
         if self._current_response is None or self._current_parsed is None:
             return
+        if self.view_stack.get_visible_child_name() == 'headers':
+            if not self._current_response.headers:
+                self.emit('toast', _('No headers to copy.'))
+                return
+            text = '\n'.join(f'{k}: {v}' for k, v in self._current_response.headers)
+            display = Gdk.Display.get_default()
+            if display is not None:
+                display.get_clipboard().set(text)
+                self.emit('toast', _('Response headers copied to clipboard.'))
+            return
+
         if self._current_parsed.is_binary:
             self.emit('toast', _('Cannot copy binary response to clipboard.'))
             return
@@ -544,10 +588,7 @@ class ResponseView(Gtk.Box):
             return
         dialog = Gtk.FileDialog()
         dialog.set_title(_('Save Response Body'))
-        ext = 'json' if (self._current_parsed and self._current_parsed.is_json) else 'txt'
-        if self._current_parsed and self._current_parsed.is_binary:
-            ext = 'bin'
-        dialog.set_initial_name(f'response.{ext}')
+        dialog.set_initial_name(_derive_save_filename(self._current_response, self._current_parsed))
 
         root = self.get_root()
         window = root if isinstance(root, Gtk.Window) else None
@@ -608,6 +649,20 @@ class ResponseView(Gtk.Box):
         )
         self.duration_label.set_text(self._current_parsed.duration_display)
         self.size_label.set_text(self._current_parsed.size_display)
+
+        short_ct = response.content_type.split(';', 1)[0].strip()
+        self.content_type_label.set_text(short_ct)
+        self.content_type_label.set_visible(bool(short_ct))
+
+        details_lines = [
+            f'URL: {response.url}',
+            f'Protocol: {response.http_version or "HTTP"}',
+            f'Content-Type: {response.content_type or "—"}',
+            f'Redirects: {response.redirect_count}',
+        ]
+        if response.redirect_urls:
+            details_lines.append('Chain: ' + ' → '.join(response.redirect_urls))
+        self._details_label.set_text('\n'.join(details_lines))
 
         # Disable wrap toggle for truncated large bodies to avoid layout stalls
         self.wrap_toggle.set_sensitive(not self._current_parsed.is_truncated)
