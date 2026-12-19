@@ -188,6 +188,37 @@ class ReqlabApplication(Adw.Application):
         theme_row.connect('notify::selected', on_theme_selected)
         appearance_group.add(theme_row)
         page.add(appearance_group)
+
+        network_group = Adw.PreferencesGroup(
+            title=_('Networking'),
+            description=_('Default HTTP client behavior.'),
+        )
+        timeout_adj = Gtk.Adjustment(value=30, lower=0, upper=600, step_increment=5, page_increment=30)
+        timeout_row = Adw.SpinRow(
+            title=_('Request Timeout (seconds)'),
+            subtitle=_('Set to 0 for no timeout limit'),
+            adjustment=timeout_adj,
+        )
+        redirects_row = Adw.SwitchRow(
+            title=_('Follow Redirects'),
+            subtitle=_('Automatically follow HTTP 3xx redirects'),
+            active=True,
+        )
+        if self.settings is not None:
+            timeout_row.set_value(self.settings.get_int('request-timeout'))
+            redirects_row.set_active(self.settings.get_boolean('follow-redirects'))
+            timeout_row.connect(
+                'notify::value',
+                lambda row, _p: self.settings.set_int('request-timeout', int(row.get_value())),
+            )
+            redirects_row.connect(
+                'notify::active',
+                lambda row, _p: self.settings.set_boolean('follow-redirects', row.get_active()),
+            )
+        network_group.add(timeout_row)
+        network_group.add(redirects_row)
+        page.add(network_group)
+
         dialog.add(page)
         dialog.present(self.props.active_window)
 

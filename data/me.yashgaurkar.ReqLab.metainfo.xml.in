@@ -29,6 +29,20 @@
   </branding>
 
   <releases>
+    <release version="1.6.0" date="2026-12-19">
+      <description translate="no">
+        <p>UI/UX refinement release (Phases 0–7).</p>
+        <ul>
+          <li>Semantic Libadwaita colors following system light, dark, and accent colors.</li>
+          <li>Smart tab titles (METHOD /path), dirty dot indicator, autohide tab bar, and tab context menu.</li>
+          <li>Dynamic editor tab count badges and Ctrl+L focus URL shortcut.</li>
+          <li>Collections search, action menus, empty-state CTAs, and delete request counts.</li>
+          <li>History day grouping, relative local timestamps, consecutive collapse badges, search, and Undo delete toast.</li>
+          <li>Response Copy Headers, Wrap toggle, Ctrl+F Find bar with match counts, and inline error page with Send Again.</li>
+          <li>Configurable default request timeout and Follow Redirects in Preferences.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-19">
       <description translate="no">
         <p>Focused REST API workflow improvements.</p>

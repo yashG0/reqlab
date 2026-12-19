@@ -200,6 +200,7 @@ class HttpClient:
         config: RequestConfig,
         timeout: float | None = None,
         cancel_token: CancellationToken | None = None,
+        follow_redirects: bool = True,
     ) -> ResponseData:
         """Send an HTTP request asynchronously and return ResponseData."""
         if httpx is None:
@@ -212,7 +213,10 @@ class HttpClient:
             raise RequestError(error_type='cancelled', message='Request cancelled.')
 
         req_kwargs = prepare_request_kwargs(config)
-        effective_timeout = self.default_timeout if timeout is None else timeout
+        if timeout == 0:
+            effective_timeout = None
+        else:
+            effective_timeout = self.default_timeout if timeout is None else timeout
         start = time.perf_counter()
 
         logger.debug('Sending %s %s', req_kwargs['method'], req_kwargs['url'])
@@ -221,7 +225,7 @@ class HttpClient:
             async with httpx.AsyncClient(
                 transport=self._transport,
                 timeout=effective_timeout,
-                follow_redirects=True,
+                follow_redirects=follow_redirects,
             ) as client:
                 response = await client.request(**req_kwargs)
         except asyncio.CancelledError as exc:
@@ -288,6 +292,7 @@ class HttpClient:
         on_error: Callable[[RequestError], None],
         timeout: float | None = None,
         cancel_token: CancellationToken | None = None,
+        follow_redirects: bool = True,
     ) -> threading.Thread:
         """Execute a request on a background daemon thread without blocking the UI."""
         token = cancel_token or CancellationToken()
@@ -296,7 +301,12 @@ class HttpClient:
             async def runner():
                 loop = asyncio.get_running_loop()
                 task = asyncio.create_task(
-                    self.send(config, timeout=timeout, cancel_token=token)
+                    self.send(
+                        config,
+                        timeout=timeout,
+                        cancel_token=token,
+                        follow_redirects=follow_redirects,
+                    )
                 )
                 token.attach_task(loop, task)
                 return await task

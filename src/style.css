@@ -1,34 +1,34 @@
-/* ReqLab custom styles */
+/* ReqLab semantic styles — follows Libadwaita light, dark, and accent colors */
 
 .method-get {
-  color: @green_4;
-  font-weight: 700;
+  color: @success_color;
+  font-weight: 600;
 }
 
 .method-post {
-  color: @blue_4;
-  font-weight: 700;
+  color: @accent_color;
+  font-weight: 600;
 }
 
 .method-put {
-  color: @orange_4;
-  font-weight: 700;
+  color: @warning_color;
+  font-weight: 600;
 }
 
 .method-patch {
-  color: @purple_4;
-  font-weight: 700;
+  color: @accent_color;
+  font-weight: 600;
 }
 
 .method-delete {
-  color: @red_4;
-  font-weight: 700;
+  color: @error_color;
+  font-weight: 600;
 }
 
 .method-head,
 .method-options {
-  color: @teal_4;
-  font-weight: 700;
+  color: alpha(currentColor, 0.75);
+  font-weight: 600;
 }
 
 .body-editor {
@@ -42,37 +42,37 @@
 }
 
 .status-badge {
-  font-weight: 700;
+  font-weight: 600;
   padding: 2px 8px;
   border-radius: 6px;
 }
 
 .status-ok {
-  color: @green_4;
-  background-color: alpha(@green_4, 0.14);
+  color: @success_color;
+  background-color: alpha(@success_color, 0.14);
 }
 
 .status-redirect {
-  color: @blue_4;
-  background-color: alpha(@blue_4, 0.14);
+  color: @accent_color;
+  background-color: alpha(@accent_color, 0.14);
 }
 
 .status-client-err {
-  color: @orange_4;
-  background-color: alpha(@orange_4, 0.14);
+  color: @warning_color;
+  background-color: alpha(@warning_color, 0.14);
 }
 
 .status-server-err {
-  color: @red_4;
-  background-color: alpha(@red_4, 0.14);
+  color: @error_color;
+  background-color: alpha(@error_color, 0.14);
 }
 
 .assertion-pass {
-  color: @green_4;
-  font-weight: 700;
+  color: @success_color;
+  font-weight: 600;
 }
 
 .assertion-fail {
-  color: @red_4;
-  font-weight: 700;
+  color: @error_color;
+  font-weight: 600;
 }

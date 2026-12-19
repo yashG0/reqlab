@@ -52,6 +52,11 @@ class CollectionsView(Gtk.Box):
         empty.set_description(
             _('Create a collection or click Save in the Request view to store requests.')
         )
+        empty_btn = Gtk.Button(label=_('Create Collection'))
+        empty_btn.add_css_class('pill')
+        empty_btn.set_halign(Gtk.Align.CENTER)
+        empty_btn.connect('clicked', lambda *_: self._prompt_new_collection(parent_id=None))
+        empty.set_child(empty_btn)
         self._stack.add_named(empty, 'empty')
 
         scrolled = Gtk.ScrolledWindow()
@@ -81,6 +86,11 @@ class CollectionsView(Gtk.Box):
         title.set_hexpand(True)
         bar.append(title)
 
+        self._search_entry = Gtk.SearchEntry()
+        self._search_entry.set_placeholder_text(_('Search collections…'))
+        self._search_entry.connect('search-changed', lambda *_: self.refresh())
+        bar.append(self._search_entry)
+
         import_btn = Gtk.Button(label=_('Import'))
         import_btn.connect('clicked', lambda *_: self._on_import_clicked())
         bar.append(import_btn)
@@ -94,7 +104,6 @@ class CollectionsView(Gtk.Box):
         new_content.append(Gtk.Image.new_from_icon_name('folder-new-symbolic'))
         new_content.append(Gtk.Label(label=_('New Collection')))
         new_btn.set_child(new_content)
-        new_btn.add_css_class('suggested-action')
         new_btn.connect('clicked', lambda *_: self._prompt_new_collection(parent_id=None))
         bar.append(new_btn)
 
@@ -108,6 +117,12 @@ class CollectionsView(Gtk.Box):
 
         collections = self.repository.list_collections()
         requests = self.repository.list_requests()
+        query = self._search_entry.get_text().strip().lower() if hasattr(self, '_search_entry') else ''
+        if query:
+            requests = [
+                r for r in requests
+                if query in r.name.lower() or query in r.method.lower() or query in r.url.lower()
+            ]
 
         if not collections and not requests:
             self._stack.set_visible_child_name('empty')
@@ -160,7 +175,7 @@ class CollectionsView(Gtk.Box):
         rename_btn.connect('clicked', lambda *_, c=col: self._prompt_rename_collection(c))
         header_actions.append(rename_btn)
 
-        del_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
+        del_btn = Gtk.Button.new_from_icon_name('edit-delete-symbolic')
         del_btn.add_css_class('flat')
         del_btn.set_tooltip_text(_('Delete Collection'))
         del_btn.connect('clicked', lambda *_, c=col: self._confirm_delete_collection(c))
@@ -197,26 +212,38 @@ class CollectionsView(Gtk.Box):
         method_badge.set_xalign(0)
         row.add_prefix(method_badge)
 
-        rename_btn = Gtk.Button.new_from_icon_name('document-edit-symbolic')
-        rename_btn.add_css_class('flat')
-        rename_btn.set_valign(Gtk.Align.CENTER)
-        rename_btn.set_tooltip_text(_('Rename Request'))
-        rename_btn.connect('clicked', lambda *_, r=req: self._prompt_rename_request(r))
-        row.add_suffix(rename_btn)
+        menu_btn = Gtk.MenuButton()
+        menu_btn.set_icon_name('view-more-symbolic')
+        menu_btn.add_css_class('flat')
+        menu_btn.set_valign(Gtk.Align.CENTER)
+        menu_btn.set_tooltip_text(_('Request Actions'))
 
-        dup_btn = Gtk.Button.new_from_icon_name('edit-copy-symbolic')
-        dup_btn.add_css_class('flat')
-        dup_btn.set_valign(Gtk.Align.CENTER)
-        dup_btn.set_tooltip_text(_('Duplicate Request'))
-        dup_btn.connect('clicked', lambda *_, rid=req.id: self._duplicate_request(rid))
-        row.add_suffix(dup_btn)
+        popover_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        popover_box.set_margin_top(4)
+        popover_box.set_margin_bottom(4)
+        popover_box.set_margin_start(4)
+        popover_box.set_margin_end(4)
 
-        del_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
-        del_btn.add_css_class('flat')
-        del_btn.set_valign(Gtk.Align.CENTER)
-        del_btn.set_tooltip_text(_('Delete Request'))
-        del_btn.connect('clicked', lambda *_, r=req: self._confirm_delete_request(r))
-        row.add_suffix(del_btn)
+        popover = Gtk.Popover()
+        popover.set_child(popover_box)
+
+        def add_menu_item(label: str, callback, destructive: bool = False):
+            btn = Gtk.Button(label=label)
+            btn.add_css_class('flat')
+            if destructive:
+                btn.add_css_class('destructive-action')
+            child_label = btn.get_child()
+            if isinstance(child_label, Gtk.Label):
+                child_label.set_xalign(0)
+            btn.connect('clicked', lambda *_: (popover.popdown(), callback()))
+            popover_box.append(btn)
+
+        add_menu_item(_('Rename'), lambda r=req: self._prompt_rename_request(r))
+        add_menu_item(_('Duplicate'), lambda rid=req.id: self._duplicate_request(rid))
+        add_menu_item(_('Delete'), lambda r=req: self._confirm_delete_request(r), destructive=True)
+
+        menu_btn.set_popover(popover)
+        row.add_suffix(menu_btn)
 
         return row
 
@@ -260,9 +287,14 @@ class CollectionsView(Gtk.Box):
         self._prompt_text(_('Rename Collection'), col.name, _('Rename'), rename)
 
     def _confirm_delete_collection(self, col: Collection):
+        count = len(self.repository.list_requests(collection_id=col.id))
+        if count > 0:
+            body = _('Subfolders will be deleted. {n} saved request(s) inside will become unsorted.').format(n=count)
+        else:
+            body = _('Subfolders inside this collection will also be deleted.')
         dialog = Adw.AlertDialog(
             heading=_('Delete "{name}"?').format(name=col.name),
-            body=_('Subfolders will be deleted. Saved requests inside will become unsorted.'),
+            body=body,
         )
         dialog.add_response('cancel', _('Cancel'))
         dialog.add_response('delete', _('Delete'))

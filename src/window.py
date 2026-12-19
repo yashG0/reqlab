@@ -19,6 +19,7 @@
 
 import logging
 from gettext import gettext as _
+from urllib.parse import urlsplit
 import uuid
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
@@ -76,6 +77,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
         self.request_tab_view.connect('notify::selected-page', self._on_selected_tab_changed)
         self.request_tab_view.connect('close-page', self._on_close_tab_page)
+        self.request_tab_view.connect('setup-menu', self._on_tab_setup_menu)
 
         self.collections_view = CollectionsView(self.repository)
         self.collections_view.connect('open-request', self._on_open_saved_request)
@@ -84,7 +86,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
         self.history_view = HistoryView(self.repository)
         self.history_view.connect('open-history', self._on_open_history_entry)
+        self.history_view.connect('go-to-request', lambda *_: self.sidebar_list.select_row(self.row_requests))
         self.history_view.connect('toast', lambda _v, msg: self.show_toast(msg))
+        self.history_view.connect('toast-undo', self._on_toast_undo)
         self.history_container.set_child(self.history_view)
 
         self.environments_view = EnvironmentsView(self.repository)
@@ -130,6 +134,22 @@ class ReqlabWindow(Adw.ApplicationWindow):
         send_action.connect('activate', self._on_send_action)
         self.add_action(send_action)
 
+        focus_url_action = Gio.SimpleAction.new('focus-url', None)
+        focus_url_action.connect('activate', self._on_focus_url_action)
+        self.add_action(focus_url_action)
+
+        find_action = Gio.SimpleAction.new('find-response', None)
+        find_action.connect('activate', self._on_find_response_action)
+        self.add_action(find_action)
+
+        dup_tab_action = Gio.SimpleAction.new('duplicate-tab', None)
+        dup_tab_action.connect('activate', self._on_duplicate_tab_action)
+        self.add_action(dup_tab_action)
+
+        close_others_action = Gio.SimpleAction.new('close-other-tabs', None)
+        close_others_action.connect('activate', self._on_close_other_tabs_action)
+        self.add_action(close_others_action)
+
         import_curl_action = Gio.SimpleAction.new('import-curl', None)
         import_curl_action.connect('activate', self._on_import_curl_action)
         self.add_action(import_curl_action)
@@ -146,6 +166,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             app.set_accels_for_action('win.save-request', ['<control>s'])
             app.set_accels_for_action('win.save-request-as', ['<control><shift>s'])
             app.set_accels_for_action('win.send-request', ['<control>Return'])
+            app.set_accels_for_action('win.focus-url', ['<control>l'])
+            app.set_accels_for_action('win.find-response', ['<control>f'])
 
     def _restore_window_state(self):
         if self.settings is None:
@@ -172,6 +194,31 @@ class ReqlabWindow(Adw.ApplicationWindow):
 
     # --- Tab management ---
 
+    @staticmethod
+    def _format_tab_title(method: str, url: str) -> str:
+        cleaned = url.strip()
+        if not cleaned:
+            return _('New Request')
+        parts = urlsplit(cleaned)
+        path = parts.path or '/'
+        short = f'{method} {path}'
+        return short if len(short) <= 28 else f'{short[:27]}…'
+
+    def _refresh_tab_label(self, page: Adw.TabPage):
+        state = self._tab_state.get(page)
+        view = page.get_child()
+        if state is None or not isinstance(view, RequestView):
+            return
+        saved = state.get('saved_request')
+        cfg = view.get_request_config()
+        if saved is not None:
+            base_title = saved.name
+        else:
+            base_title = self._format_tab_title(cfg.method, cfg.url)
+        prefix = '• ' if state.get('dirty') else ''
+        page.set_title(f'{prefix}{base_title}')
+        page.set_tooltip(cfg.url or _('New Request'))
+
     def _create_request_tab(
         self,
         title: str | None = None,
@@ -188,23 +235,76 @@ class ReqlabWindow(Adw.ApplicationWindow):
             view.load_auth_config(auth_config, secret_value=secret_value)
 
         page = self.request_tab_view.append(view)
-        tab_title = title or (saved.name if saved is not None else _('New Request'))
-        page.set_title(tab_title)
-
         self._tab_state[page] = {
             'saved_request': saved,
             'cancel_token': None,
             'request_id': 0,
+            'dirty': False,
         }
+
+        if title:
+            page.set_title(title)
+            if config is not None and config.url:
+                page.set_tooltip(config.url)
+        else:
+            self._refresh_tab_label(page)
 
         view.connect('send-requested', lambda v, cfg, p=page: self._on_send_requested(p, v, cfg))
         view.connect('cancel-requested', lambda _v, p=page: self._on_cancel_requested(p))
         view.connect('save-requested', lambda v, cfg, p=page: self._on_save_requested(p, v, cfg))
+        view.connect('dirty-changed', lambda _v, p=page: self._on_tab_dirty_changed(p))
         view.connect('toast', lambda _v, msg: self.show_toast(msg))
 
         self.request_tab_view.set_selected_page(page)
         self._update_header_subtitle()
         return page, view
+
+    def _on_tab_dirty_changed(self, page: Adw.TabPage):
+        state = self._tab_state.get(page)
+        if state is None:
+            return
+        state['dirty'] = True
+        self._refresh_tab_label(page)
+
+    def _on_tab_setup_menu(self, _tab_view: Adw.TabView, page: Adw.TabPage | None):
+        if page is not None:
+            self.request_tab_view.set_selected_page(page)
+        menu = Gio.Menu()
+        menu.append(_('Duplicate Tab'), 'win.duplicate-tab')
+        menu.append(_('Close Other Tabs'), 'win.close-other-tabs')
+        menu.append(_('Close Tab'), 'win.close-tab')
+        self.request_tab_view.set_menu_model(menu)
+
+    def _on_focus_url_action(self, _action, _param):
+        self.sidebar_list.select_row(self.row_requests)
+        _page, view = self._get_active_tab()
+        if view is not None:
+            view.focus_url()
+
+    def _on_find_response_action(self, _action, _param):
+        _page, view = self._get_active_tab()
+        if view is not None:
+            view.toggle_response_search()
+
+    def _on_duplicate_tab_action(self, _action, _param):
+        page, view = self._get_active_tab()
+        if page is None or view is None:
+            return
+        cfg = view.get_request_config()
+        auth_cfg = view.get_auth_config(include_secrets=True)
+        self._create_request_tab(config=cfg, auth_config=auth_cfg)
+
+    def _on_close_other_tabs_action(self, _action, _param):
+        current = self.request_tab_view.get_selected_page()
+        if current is None:
+            return
+        to_close = [
+            self.request_tab_view.get_nth_page(i)
+            for i in range(self.request_tab_view.get_n_pages())
+            if self.request_tab_view.get_nth_page(i) != current
+        ]
+        for page in to_close:
+            self.request_tab_view.close_page(page)
 
     def _get_active_tab(self) -> tuple[Adw.TabPage | None, RequestView | None]:
         page = self.request_tab_view.get_selected_page()
@@ -320,6 +420,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if page_name in PAGE_TITLES:
             self.content_stack.set_visible_child_name(page_name)
             self.header_title.set_title(PAGE_TITLES[page_name])
+            self.env_dropdown.set_visible(page_name in ('requests', 'environments'))
             self._update_header_subtitle()
             logger.debug('Switched view to: %s', page_name)
             if page_name == 'collections':
@@ -360,8 +461,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         state['cancel_token'] = token
 
         send_config, non_secret_auth = self._resolve_for_send(view, config)
-        if state['saved_request'] is None:
-            page.set_title(f'{config.method} {config.url[:24]}'.strip())
+        self._refresh_tab_label(page)
 
         view.clear_error()
         view.set_sending(True)
@@ -374,11 +474,24 @@ class ReqlabWindow(Adw.ApplicationWindow):
         def on_error(err: RequestError):
             GLib.idle_add(self._handle_request_error, page, view, request_id, config, non_secret_auth, err)
 
+        timeout_seconds = (
+            float(self.settings.get_int('request-timeout'))
+            if self.settings is not None
+            else 30.0
+        )
+        follow_redirects = (
+            self.settings.get_boolean('follow-redirects')
+            if self.settings is not None
+            else True
+        )
+
         self.http_client.send_in_background(
             send_config,
             on_success=on_success,
             on_error=on_error,
+            timeout=timeout_seconds,
             cancel_token=token,
+            follow_redirects=follow_redirects,
         )
 
     def _handle_request_success(
@@ -452,11 +565,11 @@ class ReqlabWindow(Adw.ApplicationWindow):
             return GLib.SOURCE_REMOVE
         state['cancel_token'] = None
         view.set_sending(False)
-        view.show_empty_response()
         if err.error_type == 'cancelled':
+            view.show_empty_response()
             self.show_toast(_('Request cancelled.'))
         else:
-            view.show_error(err.message)
+            view.show_response_error(err)
             self.repository.record_history(
                 config,
                 error_message=err.message,
@@ -518,7 +631,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             )
             saved_res = self.repository.save_request(updated)
             state['saved_request'] = saved_res
-            page.set_title(saved_res.name)
+            state['dirty'] = False
+            self._refresh_tab_label(page)
             self._update_header_subtitle()
             self.collections_view.refresh()
             self.show_toast(_('Updated "{name}".').format(name=current.name))
@@ -582,7 +696,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             saved_res = self.repository.save_request(saved)
             if page in self._tab_state:
                 self._tab_state[page]['saved_request'] = saved_res
-                page.set_title(saved_res.name)
+                self._tab_state[page]['dirty'] = False
+                self._refresh_tab_label(page)
                 self._update_header_subtitle()
             self.collections_view.refresh()
             self.show_toast(_('Saved "{name}".').format(name=name))
@@ -683,6 +798,24 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if display is not None:
             display.get_clipboard().set(cmd)
             self.show_toast(_('cURL command copied to clipboard.'))
+
+    def _on_toast_undo(self, _view, message: str, on_undo, on_commit):
+        toast = Adw.Toast.new(message)
+        toast.set_button_label(_('Undo'))
+        toast.set_timeout(5)
+        undone = {'value': False}
+
+        def handle_button(_toast):
+            undone['value'] = True
+            on_undo()
+
+        def handle_dismissed(_toast):
+            if not undone['value']:
+                on_commit()
+
+        toast.connect('button-clicked', handle_button)
+        toast.connect('dismissed', handle_dismissed)
+        self.toast_overlay.add_toast(toast)
 
     def show_toast(self, message):
         """Display a native Libadwaita toast notification."""

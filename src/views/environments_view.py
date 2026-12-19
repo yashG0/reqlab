@@ -52,6 +52,11 @@ class EnvironmentsView(Gtk.Box):
         empty.set_description(
             _('Create environments like Development, Staging, or Production and reuse variables with {{name}}.')
         )
+        empty_btn = Gtk.Button(label=_('New Environment'))
+        empty_btn.add_css_class('pill')
+        empty_btn.set_halign(Gtk.Align.CENTER)
+        empty_btn.connect('clicked', lambda *_: self._prompt_environment_dialog(None))
+        empty.set_child(empty_btn)
         self._stack.add_named(empty, 'empty')
 
         scrolled = Gtk.ScrolledWindow()
@@ -86,7 +91,6 @@ class EnvironmentsView(Gtk.Box):
         new_content.append(Gtk.Image.new_from_icon_name('list-add-symbolic'))
         new_content.append(Gtk.Label(label=_('New Environment')))
         new_btn.set_child(new_content)
-        new_btn.add_css_class('suggested-action')
         new_btn.connect('clicked', lambda *_: self._prompt_environment_dialog(None))
         bar.append(new_btn)
 
@@ -126,7 +130,7 @@ class EnvironmentsView(Gtk.Box):
         edit_btn.connect('clicked', lambda *_, e=env: self._prompt_environment_dialog(e))
         actions.append(edit_btn)
 
-        del_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
+        del_btn = Gtk.Button.new_from_icon_name('edit-delete-symbolic')
         del_btn.add_css_class('flat')
         del_btn.set_tooltip_text(_('Delete Environment'))
         del_btn.connect('clicked', lambda *_, e=env: self._confirm_delete(e))

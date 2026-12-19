@@ -18,6 +18,18 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Focus URL</property>
+            <property name="action-name">win.focus-url</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Find in Response</property>
+            <property name="action-name">win.find-response</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Send Request</property>
             <property name="action-name">win.send-request</property>
           </object>

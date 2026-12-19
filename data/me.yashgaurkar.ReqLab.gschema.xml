@@ -27,5 +27,16 @@
       <default>true</default>
       <summary>Sidebar visibility</summary>
     </key>
+    <key name="request-timeout" type="i">
+      <range min="0" max="600"/>
+      <default>30</default>
+      <summary>Default request timeout (seconds)</summary>
+      <description>Maximum time to wait for HTTP responses. Set to 0 for no limit.</description>
+    </key>
+    <key name="follow-redirects" type="b">
+      <default>true</default>
+      <summary>Follow HTTP redirects</summary>
+      <description>Automatically follow 3xx redirect responses.</description>
+    </key>
   </schema>
 </schemalist>

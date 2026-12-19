@@ -27,7 +27,7 @@ from gi.repository import Adw, GObject, Gtk
 
 from ..core.assertions import ASSERTION_OPERATORS, ASSERTION_TARGETS, AssertionResult, AssertionRule
 from ..core.chaining import EXTRACTION_SOURCES, ExtractionRule
-from ..core.http_client import ResponseData
+from ..core.http_client import RequestError, ResponseData
 from ..core.request_builder import (
     BODY_MODES,
     HTTP_METHODS,
@@ -57,11 +57,13 @@ class RequestView(Gtk.Box):
         'cancel-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
         'save-requested': (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         'toast': (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        'dirty-changed': (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._is_sending = False
+        self._loading = False
         self._environment_variables: dict[str, str] = {}
         self._assertion_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.DropDown, Gtk.Entry]] = []
         self._extraction_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.Entry]] = []
@@ -161,8 +163,7 @@ class RequestView(Gtk.Box):
         self.url_preview_label.set_margin_bottom(8)
         params_container.append(self.url_preview_label)
 
-        params_page = self.config_stack.add_titled(params_container, 'params', _('Params'))
-        params_page.set_icon_name('view-list-symbolic')
+        self._params_page = self.config_stack.add_titled(params_container, 'params', _('Params'))
 
         # Headers tab
         self.headers_editor = KeyValueEditor(
@@ -172,28 +173,23 @@ class RequestView(Gtk.Box):
             empty_label=_('No request headers.'),
         )
         self.headers_editor.connect('changed', lambda *_: self._on_input_changed())
-        headers_page = self.config_stack.add_titled(self.headers_editor, 'headers', _('Headers'))
-        headers_page.set_icon_name('document-properties-symbolic')
+        self._headers_page = self.config_stack.add_titled(self.headers_editor, 'headers', _('Headers'))
 
         # Body tab
         body_page_widget = self._build_body_tab()
-        body_page = self.config_stack.add_titled(body_page_widget, 'body', _('Body'))
-        body_page.set_icon_name('text-x-generic-symbolic')
+        self._body_page = self.config_stack.add_titled(body_page_widget, 'body', _('Body'))
 
         # Auth tab
         auth_page_widget = self._build_auth_tab()
-        auth_page = self.config_stack.add_titled(auth_page_widget, 'auth', _('Auth'))
-        auth_page.set_icon_name('dialog-password-symbolic')
+        self.config_stack.add_titled(auth_page_widget, 'auth', _('Auth'))
 
         # Assertions tab
         assertions_page_widget = self._build_assertions_tab()
-        assertions_page = self.config_stack.add_titled(assertions_page_widget, 'assertions', _('Assertions'))
-        assertions_page.set_icon_name('emblem-ok-symbolic')
+        self.config_stack.add_titled(assertions_page_widget, 'assertions', _('Assertions'))
 
         # Extract tab (request chaining)
         extract_page_widget = self._build_extract_tab()
-        extract_page = self.config_stack.add_titled(extract_page_widget, 'extract', _('Extract'))
-        extract_page.set_icon_name('edit-find-replace-symbolic')
+        self.config_stack.add_titled(extract_page_widget, 'extract', _('Extract'))
 
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.config_stack)
@@ -212,6 +208,7 @@ class RequestView(Gtk.Box):
         # Response viewer section
         self.response_view = ResponseView()
         self.response_view.connect('toast', lambda _v, msg: self.emit('toast', msg))
+        self.response_view.connect('send-again', lambda *_: self._on_send_clicked())
         paned.set_end_child(self.response_view)
 
         self.append(paned)
@@ -629,6 +626,8 @@ class RequestView(Gtk.Box):
             self.method_dropdown.remove_css_class(css_class)
         method = self._get_selected_method()
         self.method_dropdown.add_css_class(f'method-{method.lower()}')
+        if not self._loading:
+            self.emit('dirty-changed')
 
     def _update_body_mode_ui(self):
         mode = self._get_selected_body_mode()
@@ -637,7 +636,21 @@ class RequestView(Gtk.Box):
         self.body_scrolled.set_visible(has_body)
         self.format_json_btn.set_visible(mode == 'json')
         set_code_language(self.body_buffer, 'json' if mode == 'json' else None)
+        self._update_tab_badges()
         self.clear_error()
+
+    def _update_tab_badges(self):
+        params_count = sum(1 for e in self.params_editor.get_entries() if e.enabled and e.key.strip())
+        headers_count = sum(1 for e in self.headers_editor.get_entries() if e.enabled and e.key.strip())
+        has_body = self._get_selected_body_mode() != 'none' and bool(self._get_body_text().strip())
+
+        self._params_page.set_title(
+            _('Params ({n})').format(n=params_count) if params_count > 0 else _('Params')
+        )
+        self._headers_page.set_title(
+            _('Headers ({n})').format(n=headers_count) if headers_count > 0 else _('Headers')
+        )
+        self._body_page.set_title(_('Body •') if has_body else _('Body'))
 
     def _update_url_preview(self):
         raw_url = build_url_with_params(
@@ -653,8 +666,16 @@ class RequestView(Gtk.Box):
 
     def _on_input_changed(self):
         self._update_url_preview()
+        self._update_tab_badges()
         if self.error_banner.get_revealed():
             self.clear_error()
+        if not self._loading:
+            self.emit('dirty-changed')
+
+    def focus_url(self):
+        """Focus and select the URL entry."""
+        self.url_entry.grab_focus()
+        self.url_entry.select_region(0, -1)
 
     def _on_format_json_clicked(self):
         raw = self._get_body_text().strip()
@@ -741,25 +762,38 @@ class RequestView(Gtk.Box):
         """Reset the response viewer to its empty state."""
         self.response_view.show_empty()
 
+    def show_response_error(self, err: RequestError):
+        """Show the inline error page with Send Again and expandable details."""
+        self.response_view.show_error_state(err)
+
+    def toggle_response_search(self):
+        """Open and focus the find bar in the response viewer."""
+        self.response_view.toggle_search()
+
     def request_save(self):
         """Emit save-requested with the current request configuration."""
         self.emit('save-requested', self.get_request_config())
 
     def load_request_config(self, config: RequestConfig):
         """Populate all editor fields from a RequestConfig."""
-        if config.method in HTTP_METHODS:
-            self.method_dropdown.set_selected(HTTP_METHODS.index(config.method))
-        else:
-            self.method_dropdown.set_selected(0)
-        self.url_entry.set_text(config.url)
-        self.params_editor.set_entries(config.params)
-        self.headers_editor.set_entries(config.headers)
-        if config.body_mode in BODY_MODES:
-            self.body_mode_dropdown.set_selected(BODY_MODES.index(config.body_mode))
-        else:
-            self.body_mode_dropdown.set_selected(0)
-        self.body_buffer.set_text(config.body)
-        self._update_method_style()
-        self._update_body_mode_ui()
-        self._update_url_preview()
-        self.clear_error()
+        self._loading = True
+        try:
+            if config.method in HTTP_METHODS:
+                self.method_dropdown.set_selected(HTTP_METHODS.index(config.method))
+            else:
+                self.method_dropdown.set_selected(0)
+            self.url_entry.set_text(config.url)
+            self.params_editor.set_entries(config.params)
+            self.headers_editor.set_entries(config.headers)
+            if config.body_mode in BODY_MODES:
+                self.body_mode_dropdown.set_selected(BODY_MODES.index(config.body_mode))
+            else:
+                self.body_mode_dropdown.set_selected(0)
+            self.body_buffer.set_text(config.body)
+            self._update_method_style()
+            self._update_body_mode_ui()
+            self._update_url_preview()
+            self._update_tab_badges()
+            self.clear_error()
+        finally:
+            self._loading = False

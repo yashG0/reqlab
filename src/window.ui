@@ -58,7 +58,7 @@
                                 <property name="margin-end">6</property>
                                 <child>
                                   <object class="GtkImage">
-                                    <property name="icon-name">send-to-symbolic</property>
+                                    <property name="icon-name">network-transmit-receive-symbolic</property>
                                   </object>
                                 </child>
                                 <child>
@@ -212,7 +212,8 @@
                                     <child>
                                       <object class="AdwTabBar" id="request_tab_bar">
                                         <property name="view">request_tab_view</property>
-                                        <property name="autohide">False</property>
+                                        <property name="autohide">True</property>
+                                        <property name="expand-tabs">False</property>
                                         <property name="hexpand">True</property>
                                       </object>
                                     </child>

@@ -17,7 +17,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""HTTP response inspection view."""
+"""HTTP response inspection view with find, wrap toggle, copy headers, and error page."""
 
 import logging
 from gettext import gettext as _
@@ -25,20 +25,30 @@ from gettext import gettext as _
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from ..core.assertions import AssertionResult
-from ..core.http_client import ResponseData
+from ..core.http_client import RequestError, ResponseData
 from ..core.response_parser import ParsedResponse, parse_response
-from .code_view import create_code_view, set_code_language
+from .code_view import HAS_GTK_SOURCE, GtkSource, create_code_view, set_code_language
 
 logger = logging.getLogger('reqlab.response_view')
 
 STATUS_CSS_CLASSES = ('status-ok', 'status-redirect', 'status-client-err', 'status-server-err')
 
+ERROR_TITLES = {
+    'dns': 'Could Not Resolve Host',
+    'tls': 'Secure Connection Failed',
+    'timeout': 'Request Timed Out',
+    'connection': 'Connection Failed',
+    'http': 'HTTP Error',
+    'dependency': 'Missing Dependency',
+}
+
 
 class ResponseView(Gtk.Box):
-    """Displays HTTP response status, timing, size, headers, and formatted/raw body."""
+    """Displays HTTP response status, timing, size, headers, formatted/raw body, and errors."""
 
     __gsignals__ = {
         'toast': (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        'send-again': (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
     def __init__(self):
@@ -46,6 +56,8 @@ class ResponseView(Gtk.Box):
         self._current_response: ResponseData | None = None
         self._current_parsed: ParsedResponse | None = None
         self._show_formatted = True
+        self._search_context = None
+        self._search_settings = None
 
         self._stack = Gtk.Stack()
         self._stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -54,6 +66,7 @@ class ResponseView(Gtk.Box):
 
         self._build_empty_page()
         self._build_loading_page()
+        self._build_error_page()
         self._build_response_page()
 
         self.show_empty()
@@ -84,6 +97,30 @@ class ResponseView(Gtk.Box):
 
         self._stack.add_named(box, 'loading')
 
+    def _build_error_page(self):
+        self._error_page = Adw.StatusPage()
+        self._error_page.set_icon_name('dialog-error-symbolic')
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        content.set_halign(Gtk.Align.CENTER)
+
+        send_again_btn = Gtk.Button(label=_('Send Again'))
+        send_again_btn.add_css_class('pill')
+        send_again_btn.set_halign(Gtk.Align.CENTER)
+        send_again_btn.connect('clicked', lambda *_: self.emit('send-again'))
+        content.append(send_again_btn)
+
+        self._error_expander = Gtk.Expander(label=_('Technical Details'))
+        self._error_details_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        self._error_details_label.add_css_class('dim-label')
+        self._error_details_label.add_css_class('body-editor')
+        self._error_details_label.set_margin_top(8)
+        self._error_expander.set_child(self._error_details_label)
+        content.append(self._error_expander)
+
+        self._error_page.set_child(content)
+        self._stack.add_named(self._error_page, 'error')
+
     def _build_response_page(self):
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
@@ -94,10 +131,16 @@ class ResponseView(Gtk.Box):
         status_bar.set_margin_start(12)
         status_bar.set_margin_end(12)
 
+        status_chip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        status_chip.add_css_class('status-badge')
+        self.status_chip = status_chip
+        self.status_icon = Gtk.Image()
+        self.status_icon.set_pixel_size(14)
+        status_chip.append(self.status_icon)
         self.status_label = Gtk.Label()
-        self.status_label.add_css_class('status-badge')
         self.status_label.set_selectable(True)
-        status_bar.append(self.status_label)
+        status_chip.append(self.status_label)
+        status_bar.append(status_chip)
 
         self.duration_label = Gtk.Label()
         self.duration_label.add_css_class('dim-label')
@@ -115,6 +158,12 @@ class ResponseView(Gtk.Box):
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         status_bar.append(spacer)
+
+        self.find_button = Gtk.ToggleButton()
+        self.find_button.set_icon_name('edit-find-symbolic')
+        self.find_button.add_css_class('flat')
+        self.find_button.set_tooltip_text(_('Find in response (Ctrl+F)'))
+        status_bar.append(self.find_button)
 
         self.copy_button = Gtk.Button()
         self.copy_button.set_icon_name('edit-copy-symbolic')
@@ -136,20 +185,17 @@ class ResponseView(Gtk.Box):
         self.notice_banner.set_revealed(False)
         container.append(self.notice_banner)
 
-        # Tabs: Body / Headers
+        # Tabs: Body / Headers / Assertions
         self.view_stack = Adw.ViewStack()
 
         body_tab = self._build_body_tab()
-        body_page = self.view_stack.add_titled(body_tab, 'body', _('Body'))
-        body_page.set_icon_name('text-x-generic-symbolic')
+        self.view_stack.add_titled(body_tab, 'body', _('Body'))
 
         headers_tab = self._build_headers_tab()
         self.headers_page = self.view_stack.add_titled(headers_tab, 'headers', _('Headers'))
-        self.headers_page.set_icon_name('document-properties-symbolic')
 
         assertions_tab = self._build_assertions_tab()
         self.assertions_page = self.view_stack.add_titled(assertions_tab, 'assertions', _('Assertions'))
-        self.assertions_page.set_icon_name('emblem-ok-symbolic')
 
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.view_stack)
@@ -173,6 +219,8 @@ class ResponseView(Gtk.Box):
         box.set_margin_start(12)
         box.set_margin_end(12)
 
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+
         mode_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         mode_bar.add_css_class('linked')
         mode_bar.set_halign(Gtk.Align.START)
@@ -185,20 +233,101 @@ class ResponseView(Gtk.Box):
         self.raw_btn = Gtk.ToggleButton(label=_('Raw'))
         self.raw_btn.set_group(self.formatted_btn)
         mode_bar.append(self.raw_btn)
+        toolbar.append(mode_bar)
 
-        box.append(mode_bar)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        toolbar.append(spacer)
+
+        self.wrap_toggle = Gtk.ToggleButton(label=_('Wrap'))
+        self.wrap_toggle.set_active(True)
+        self.wrap_toggle.add_css_class('flat')
+        self.wrap_toggle.set_tooltip_text(_('Toggle line wrapping'))
+        self.wrap_toggle.connect('toggled', self._on_wrap_toggled)
+        toolbar.append(self.wrap_toggle)
+
+        box.append(toolbar)
+
+        # Find bar
+        self.search_bar = Gtk.SearchBar()
+        self.search_bar.bind_property(
+            'search-mode-enabled',
+            self.find_button,
+            'active',
+            GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
+        )
+        search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_hexpand(True)
+        self.search_entry.set_placeholder_text(_('Find in response…'))
+        self.search_entry.connect('search-changed', lambda *_: self._on_search_changed())
+        self.search_entry.connect('activate', lambda *_: self._find_next())
+        search_box.append(self.search_entry)
+
+        self.match_count_label = Gtk.Label()
+        self.match_count_label.add_css_class('dim-label')
+        search_box.append(self.match_count_label)
+
+        prev_btn = Gtk.Button.new_from_icon_name('go-up-symbolic')
+        prev_btn.add_css_class('flat')
+        prev_btn.set_tooltip_text(_('Previous match'))
+        prev_btn.connect('clicked', lambda *_: self._find_prev())
+        search_box.append(prev_btn)
+
+        next_btn = Gtk.Button.new_from_icon_name('go-down-symbolic')
+        next_btn.add_css_class('flat')
+        next_btn.set_tooltip_text(_('Next match'))
+        next_btn.connect('clicked', lambda *_: self._find_next())
+        search_box.append(next_btn)
+
+        self.search_bar.set_child(search_box)
+        self.search_bar.connect_entry(self.search_entry)
+        box.append(self.search_bar)
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_vexpand(True)
         scrolled.add_css_class('card')
 
         self.body_view, self.body_buffer = create_code_view(editable=False, language=None)
+        if HAS_GTK_SOURCE and isinstance(self.body_buffer, GtkSource.Buffer):
+            self._search_settings = GtkSource.SearchSettings()
+            self._search_settings.set_wrap_around(True)
+            self._search_context = GtkSource.SearchContext.new(
+                self.body_buffer,
+                self._search_settings,
+            )
+            self._search_context.set_highlight(True)
+            self._search_context.connect(
+                'notify::occurrences-count',
+                lambda *_: self._update_match_count(),
+            )
 
         scrolled.set_child(self.body_view)
         box.append(scrolled)
         return box
 
     def _build_headers_tab(self) -> Gtk.Widget:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        outer.set_margin_top(8)
+        outer.set_margin_bottom(8)
+        outer.set_margin_start(12)
+        outer.set_margin_end(12)
+
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        toolbar.append(spacer)
+
+        copy_headers_btn = Gtk.Button()
+        btn_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_content.append(Gtk.Image.new_from_icon_name('edit-copy-symbolic'))
+        btn_content.append(Gtk.Label(label=_('Copy Headers')))
+        copy_headers_btn.set_child(btn_content)
+        copy_headers_btn.add_css_class('flat')
+        copy_headers_btn.connect('clicked', lambda *_: self._on_copy_headers_clicked())
+        toolbar.append(copy_headers_btn)
+        outer.append(toolbar)
+
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scrolled.set_vexpand(True)
@@ -206,10 +335,6 @@ class ResponseView(Gtk.Box):
         self.headers_list = Gtk.ListBox()
         self.headers_list.set_selection_mode(Gtk.SelectionMode.NONE)
         self.headers_list.add_css_class('boxed-list')
-        self.headers_list.set_margin_top(12)
-        self.headers_list.set_margin_bottom(12)
-        self.headers_list.set_margin_start(12)
-        self.headers_list.set_margin_end(12)
 
         placeholder = Gtk.Label(label=_('No response headers.'))
         placeholder.add_css_class('dim-label')
@@ -218,7 +343,8 @@ class ResponseView(Gtk.Box):
         self.headers_list.set_placeholder(placeholder)
 
         scrolled.set_child(self.headers_list)
-        return scrolled
+        outer.append(scrolled)
+        return outer
 
     def _build_assertions_tab(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
@@ -285,11 +411,68 @@ class ResponseView(Gtk.Box):
         self._show_formatted = button.get_active()
         self._refresh_body_text()
 
-    def _refresh_body_text(self):
-        if self._current_parsed is None:
-            self.body_buffer.set_text('')
+    def _on_wrap_toggled(self, button: Gtk.ToggleButton):
+        mode = Gtk.WrapMode.WORD_CHAR if button.get_active() else Gtk.WrapMode.NONE
+        self.body_view.set_wrap_mode(mode)
+
+    def _on_search_changed(self):
+        text = self.search_entry.get_text()
+        if self._search_settings is not None:
+            self._search_settings.set_search_text(text or None)
+        else:
+            self.match_count_label.set_text('')
+
+    def _update_match_count(self):
+        if self._search_context is None:
             return
-        if self._current_parsed.is_binary:
+        count = self._search_context.get_occurrences_count()
+        if not self.search_entry.get_text():
+            self.match_count_label.set_text('')
+        elif count >= 0:
+            self.match_count_label.set_text(_('{n} matches').format(n=count))
+
+    def _find_next(self):
+        text = self.search_entry.get_text()
+        if not text:
+            return
+        insert = self.body_buffer.get_iter_at_mark(self.body_buffer.get_selection_bound())
+        if self._search_context is not None:
+            ok, start, end, _wrapped = self._search_context.forward(insert)
+            if ok:
+                self.body_buffer.select_range(start, end)
+                self.body_view.scroll_to_iter(start, 0.2, False, 0.0, 0.5)
+        else:
+            match = insert.forward_search(text, Gtk.TextSearchFlags.CASE_INSENSITIVE, None)
+            if match is not None:
+                start, end = match
+                self.body_buffer.select_range(start, end)
+                self.body_view.scroll_to_iter(start, 0.2, False, 0.0, 0.5)
+
+    def _find_prev(self):
+        text = self.search_entry.get_text()
+        if not text:
+            return
+        insert = self.body_buffer.get_iter_at_mark(self.body_buffer.get_insert())
+        if self._search_context is not None:
+            ok, start, end, _wrapped = self._search_context.backward(insert)
+            if ok:
+                self.body_buffer.select_range(start, end)
+                self.body_view.scroll_to_iter(start, 0.2, False, 0.0, 0.5)
+        else:
+            match = insert.backward_search(text, Gtk.TextSearchFlags.CASE_INSENSITIVE, None)
+            if match is not None:
+                start, end = match
+                self.body_buffer.select_range(start, end)
+                self.body_view.scroll_to_iter(start, 0.2, False, 0.0, 0.5)
+
+    def toggle_search(self):
+        """Show and focus the find bar inside the response body tab."""
+        self.view_stack.set_visible_child_name('body')
+        self.search_bar.set_search_mode(True)
+        self.search_entry.grab_focus()
+
+    def _refresh_body_text(self):
+        if self._current_parsed is None or self._current_parsed.is_binary:
             self.body_buffer.set_text('')
             return
         text = (
@@ -301,16 +484,20 @@ class ResponseView(Gtk.Box):
 
     def _update_status_badge(self, status_code: int, reason_phrase: str):
         for css in STATUS_CSS_CLASSES:
-            self.status_label.remove_css_class(css)
+            self.status_chip.remove_css_class(css)
 
         if 200 <= status_code < 300:
-            self.status_label.add_css_class('status-ok')
+            self.status_chip.add_css_class('status-ok')
+            self.status_icon.set_from_icon_name('emblem-ok-symbolic')
         elif 300 <= status_code < 400:
-            self.status_label.add_css_class('status-redirect')
+            self.status_chip.add_css_class('status-redirect')
+            self.status_icon.set_from_icon_name('mail-forward-symbolic')
         elif 400 <= status_code < 500:
-            self.status_label.add_css_class('status-client-err')
+            self.status_chip.add_css_class('status-client-err')
+            self.status_icon.set_from_icon_name('dialog-warning-symbolic')
         else:
-            self.status_label.add_css_class('status-server-err')
+            self.status_chip.add_css_class('status-server-err')
+            self.status_icon.set_from_icon_name('dialog-error-symbolic')
 
         text = f'{status_code} {reason_phrase}'.strip()
         self.status_label.set_text(text)
@@ -325,6 +512,16 @@ class ResponseView(Gtk.Box):
             row.set_subtitle_selectable(True)
             row.add_css_class('property')
             self.headers_list.append(row)
+
+    def _on_copy_headers_clicked(self):
+        if self._current_response is None or not self._current_response.headers:
+            self.emit('toast', _('No headers to copy.'))
+            return
+        text = '\n'.join(f'{k}: {v}' for k, v in self._current_response.headers)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(text)
+            self.emit('toast', _('Response headers copied to clipboard.'))
 
     def _on_copy_clicked(self):
         if self._current_response is None or self._current_parsed is None:
@@ -386,6 +583,16 @@ class ResponseView(Gtk.Box):
         """Show the loading state while a request is in flight."""
         self._stack.set_visible_child_name('loading')
 
+    def show_error_state(self, err: RequestError):
+        """Display an inline error page with Send Again and expandable details."""
+        title = _(ERROR_TITLES.get(err.error_type, 'Request Failed'))
+        self._error_page.set_title(title)
+        self._error_page.set_description(err.message)
+        details = f'Type: {err.error_type}\n{err.details or err.message}'
+        self._error_details_label.set_text(details)
+        self._error_expander.set_expanded(False)
+        self._stack.set_visible_child_name('error')
+
     def show_response(
         self,
         response: ResponseData,
@@ -401,6 +608,11 @@ class ResponseView(Gtk.Box):
         )
         self.duration_label.set_text(self._current_parsed.duration_display)
         self.size_label.set_text(self._current_parsed.size_display)
+
+        # Disable wrap toggle for truncated large bodies to avoid layout stalls
+        self.wrap_toggle.set_sensitive(not self._current_parsed.is_truncated)
+        if self._current_parsed.is_truncated:
+            self.wrap_toggle.set_active(False)
 
         if self._current_parsed.notice:
             self.notice_banner.set_title(self._current_parsed.notice)

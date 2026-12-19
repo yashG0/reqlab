@@ -61,7 +61,7 @@ class KeyValueRow(Gtk.Box):
         self.value_entry.connect('changed', lambda *_: self.emit('changed'))
         self.append(self.value_entry)
 
-        remove_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
+        remove_btn = Gtk.Button.new_from_icon_name('edit-delete-symbolic')
         remove_btn.add_css_class('flat')
         remove_btn.set_tooltip_text(_('Remove row'))
         remove_btn.connect('clicked', lambda *_: self.emit('remove-requested'))
