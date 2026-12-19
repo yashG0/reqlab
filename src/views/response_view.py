@@ -29,7 +29,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from ..core.assertions import AssertionResult
 from ..core.http_client import RequestError, ResponseData
-from ..core.response_parser import ParsedResponse, parse_response
+from ..core.response_parser import ParsedResponse, parse_response, parse_set_cookies
 from .code_view import HAS_GTK_SOURCE, GtkSource, create_code_view, set_code_language
 
 logger = logging.getLogger('reqlab.response_view')
@@ -44,21 +44,6 @@ ERROR_TITLES = {
     'http': 'HTTP Error',
     'dependency': 'Missing Dependency',
 }
-
-
-def parse_set_cookies(headers: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
-    """Parse Set-Cookie headers into (name, value, attributes) tuples."""
-    cookies: list[tuple[str, str, str]] = []
-    for key, value in headers:
-        if key.lower() != 'set-cookie':
-            continue
-        parts = [p.strip() for p in value.split(';')]
-        if not parts or '=' not in parts[0]:
-            continue
-        name, cookie_val = parts[0].split('=', 1)
-        attrs = '; '.join(parts[1:]) if len(parts) > 1 else ''
-        cookies.append((name.strip(), cookie_val.strip(), attrs))
-    return cookies
 
 
 def _derive_save_filename(response: ResponseData, parsed: ParsedResponse | None) -> str:

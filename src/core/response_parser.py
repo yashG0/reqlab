@@ -163,3 +163,18 @@ def parse_response(
         duration_display=duration_display,
         notice=notice,
     )
+
+
+def parse_set_cookies(headers: list[tuple[str, str]]) -> list[tuple[str, str, str]]:
+    """Parse Set-Cookie headers into (name, value, attributes) tuples."""
+    cookies: list[tuple[str, str, str]] = []
+    for key, value in headers:
+        if key.lower() != 'set-cookie':
+            continue
+        parts = [p.strip() for p in value.split(';')]
+        if not parts or '=' not in parts[0]:
+            continue
+        name, cookie_val = parts[0].split('=', 1)
+        attrs = '; '.join(parts[1:]) if len(parts) > 1 else ''
+        cookies.append((name.strip(), cookie_val.strip(), attrs))
+    return cookies

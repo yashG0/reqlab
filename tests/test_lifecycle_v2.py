@@ -8,7 +8,7 @@ import httpx
 
 from src.core.http_client import CancellationToken, HttpClient
 from src.core.request_builder import RequestConfig
-from src.views.response_view import parse_set_cookies
+from src.core.response_parser import parse_set_cookies
 
 
 class TestHttpClientLifecycleV2(unittest.TestCase):
