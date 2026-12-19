@@ -66,3 +66,13 @@
   color: @red_4;
   background-color: alpha(@red_4, 0.14);
 }
+
+.assertion-pass {
+  color: @green_4;
+  font-weight: 700;
+}
+
+.assertion-fail {
+  color: @red_4;
+  font-weight: 700;
+}

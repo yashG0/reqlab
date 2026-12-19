@@ -23,6 +23,7 @@ import uuid
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
+from .core.assertions import evaluate_assertions
 from .core.http_client import CancellationToken, HttpClient, RequestError, ResponseData
 from .core.request_builder import RequestConfig
 from .core.variables import apply_auth_to_config, resolve_request_config
@@ -281,7 +282,9 @@ class ReqlabWindow(Adw.ApplicationWindow):
             return GLib.SOURCE_REMOVE
         self._active_cancel_token = None
         self.request_view.set_sending(False)
-        self.request_view.show_response(response)
+        rules = self.request_view.get_assertion_rules()
+        results = evaluate_assertions(response, rules) if rules else []
+        self.request_view.show_response(response, assertion_results=results)
         self.repository.record_history(
             config,
             status_code=response.status_code,

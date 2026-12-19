@@ -24,6 +24,7 @@ from gettext import gettext as _
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
+from ..core.assertions import AssertionResult
 from ..core.http_client import ResponseData
 from ..core.response_parser import ParsedResponse, parse_response
 
@@ -105,6 +106,11 @@ class ResponseView(Gtk.Box):
         self.size_label.add_css_class('dim-label')
         status_bar.append(self.size_label)
 
+        self.assertions_badge = Gtk.Label()
+        self.assertions_badge.add_css_class('status-badge')
+        self.assertions_badge.set_visible(False)
+        status_bar.append(self.assertions_badge)
+
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         status_bar.append(spacer)
@@ -139,6 +145,10 @@ class ResponseView(Gtk.Box):
         headers_tab = self._build_headers_tab()
         self.headers_page = self.view_stack.add_titled(headers_tab, 'headers', _('Headers'))
         self.headers_page.set_icon_name('document-properties-symbolic')
+
+        assertions_tab = self._build_assertions_tab()
+        self.assertions_page = self.view_stack.add_titled(assertions_tab, 'assertions', _('Assertions'))
+        self.assertions_page.set_icon_name('emblem-ok-symbolic')
 
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.view_stack)
@@ -217,6 +227,67 @@ class ResponseView(Gtk.Box):
 
         scrolled.set_child(self.headers_list)
         return scrolled
+
+    def _build_assertions_tab(self) -> Gtk.Widget:
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_vexpand(True)
+
+        self.assertions_list = Gtk.ListBox()
+        self.assertions_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.assertions_list.add_css_class('boxed-list')
+        self.assertions_list.set_margin_top(12)
+        self.assertions_list.set_margin_bottom(12)
+        self.assertions_list.set_margin_start(12)
+        self.assertions_list.set_margin_end(12)
+
+        placeholder = Gtk.Label(label=_('No assertions configured.'))
+        placeholder.add_css_class('dim-label')
+        placeholder.set_margin_top(24)
+        placeholder.set_margin_bottom(24)
+        self.assertions_list.set_placeholder(placeholder)
+
+        scrolled.set_child(self.assertions_list)
+        return scrolled
+
+    def _populate_assertions(self, results: list[AssertionResult]):
+        while (child := self.assertions_list.get_first_child()) is not None:
+            self.assertions_list.remove(child)
+
+        for css in ('status-ok', 'status-server-err'):
+            self.assertions_badge.remove_css_class(css)
+
+        if not results:
+            self.assertions_badge.set_visible(False)
+            return
+
+        passed_count = sum(1 for r in results if r.passed)
+        total_count = len(results)
+        all_passed = passed_count == total_count
+        self.assertions_badge.set_text(
+            _('{passed}/{total} passed').format(passed=passed_count, total=total_count)
+        )
+        self.assertions_badge.add_css_class('status-ok' if all_passed else 'status-server-err')
+        self.assertions_badge.set_visible(True)
+
+        for res in results:
+            rule = res.rule
+            title = f'{rule.target}'
+            if rule.field_name:
+                title += f' ({rule.field_name})'
+            title += f' {rule.operator}'
+            if rule.expected and rule.operator != 'exists':
+                title += f' {rule.expected}'
+
+            row = Adw.ActionRow(
+                title=GLib.markup_escape_text(title),
+                subtitle=GLib.markup_escape_text(res.message),
+            )
+            badge = Gtk.Label(label=_('PASS') if res.passed else _('FAIL'))
+            badge.add_css_class('assertion-pass' if res.passed else 'assertion-fail')
+            badge.set_valign(Gtk.Align.CENTER)
+            row.add_prefix(badge)
+            self.assertions_list.append(row)
 
     def _on_view_mode_toggled(self, button: Gtk.ToggleButton):
         self._show_formatted = button.get_active()
@@ -323,8 +394,12 @@ class ResponseView(Gtk.Box):
         """Show the loading state while a request is in flight."""
         self._stack.set_visible_child_name('loading')
 
-    def show_response(self, response: ResponseData):
-        """Parse and display a captured HTTP response."""
+    def show_response(
+        self,
+        response: ResponseData,
+        assertion_results: list[AssertionResult] | None = None,
+    ):
+        """Parse and display a captured HTTP response and optional assertion results."""
         self._current_response = response
         self._current_parsed = parse_response(response)
 
@@ -342,5 +417,6 @@ class ResponseView(Gtk.Box):
             self.notice_banner.set_revealed(False)
 
         self._populate_headers(self._current_parsed.headers)
+        self._populate_assertions(assertion_results or [])
         self._refresh_body_text()
         self._stack.set_visible_child_name('response')

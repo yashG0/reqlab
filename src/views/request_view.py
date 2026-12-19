@@ -25,6 +25,7 @@ from gettext import gettext as _
 
 from gi.repository import Adw, GObject, Gtk
 
+from ..core.assertions import ASSERTION_OPERATORS, ASSERTION_TARGETS, AssertionResult, AssertionRule
 from ..core.http_client import ResponseData
 from ..core.request_builder import (
     BODY_MODES,
@@ -60,6 +61,7 @@ class RequestView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._is_sending = False
         self._environment_variables: dict[str, str] = {}
+        self._assertion_rows: list[tuple[Gtk.ListBoxRow, Gtk.DropDown, Gtk.Entry, Gtk.DropDown, Gtk.Entry]] = []
 
         self._build_error_banner()
         self._build_request_bar()
@@ -179,6 +181,11 @@ class RequestView(Gtk.Box):
         auth_page_widget = self._build_auth_tab()
         auth_page = self.config_stack.add_titled(auth_page_widget, 'auth', _('Auth'))
         auth_page.set_icon_name('dialog-password-symbolic')
+
+        # Assertions tab
+        assertions_page_widget = self._build_assertions_tab()
+        assertions_page = self.config_stack.add_titled(assertions_page_widget, 'assertions', _('Assertions'))
+        assertions_page.set_icon_name('emblem-ok-symbolic')
 
         switcher = Adw.ViewSwitcher()
         switcher.set_stack(self.config_stack)
@@ -329,6 +336,116 @@ class RequestView(Gtk.Box):
 
         scrolled.set_child(box)
         return scrolled
+
+    def _build_assertions_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        add_btn = Gtk.Button()
+        add_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        add_content.append(Gtk.Image.new_from_icon_name('list-add-symbolic'))
+        add_content.append(Gtk.Label(label=_('Add Assertion')))
+        add_btn.set_child(add_content)
+        add_btn.connect('clicked', lambda *_: self.add_assertion_row())
+        toolbar.append(add_btn)
+        box.append(toolbar)
+
+        self._assertions_list = Gtk.ListBox()
+        self._assertions_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._assertions_list.add_css_class('boxed-list')
+
+        placeholder = Gtk.Label(label=_('No assertions yet. Add a rule like status equals 200.'))
+        placeholder.add_css_class('dim-label')
+        placeholder.set_margin_top(24)
+        placeholder.set_margin_bottom(24)
+        self._assertions_list.set_placeholder(placeholder)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_vexpand(True)
+        scrolled.set_child(self._assertions_list)
+        box.append(scrolled)
+        return box
+
+    def add_assertion_row(self, rule: AssertionRule | None = None):
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row_box.set_margin_top(4)
+        row_box.set_margin_bottom(4)
+        row_box.set_margin_start(6)
+        row_box.set_margin_end(6)
+
+        target_dd = Gtk.DropDown(model=Gtk.StringList.new(list(ASSERTION_TARGETS)))
+        target_dd.set_selected(
+            ASSERTION_TARGETS.index(rule.target) if rule and rule.target in ASSERTION_TARGETS else 0
+        )
+        row_box.append(target_dd)
+
+        field_entry = Gtk.Entry(placeholder_text=_('Field (header or path)'))
+        field_entry.set_hexpand(True)
+        if rule and rule.field_name:
+            field_entry.set_text(rule.field_name)
+        row_box.append(field_entry)
+
+        op_dd = Gtk.DropDown(model=Gtk.StringList.new(list(ASSERTION_OPERATORS)))
+        op_dd.set_selected(
+            ASSERTION_OPERATORS.index(rule.operator) if rule and rule.operator in ASSERTION_OPERATORS else 0
+        )
+        row_box.append(op_dd)
+
+        expected_entry = Gtk.Entry(placeholder_text=_('Expected value'))
+        expected_entry.set_hexpand(True)
+        expected_entry.set_text('200' if rule is None else rule.expected)
+        row_box.append(expected_entry)
+
+        list_row = Gtk.ListBoxRow()
+        list_row.set_activatable(False)
+        list_row.set_child(row_box)
+
+        record = (list_row, target_dd, field_entry, op_dd, expected_entry)
+
+        def sync_visibility(*_args):
+            t = ASSERTION_TARGETS[target_dd.get_selected()]
+            op = ASSERTION_OPERATORS[op_dd.get_selected()]
+            field_entry.set_visible(t in ('header', 'json_path'))
+            expected_entry.set_visible(op != 'exists')
+
+        target_dd.connect('notify::selected', sync_visibility)
+        op_dd.connect('notify::selected', sync_visibility)
+        sync_visibility()
+
+        remove_btn = Gtk.Button.new_from_icon_name('user-trash-symbolic')
+        remove_btn.add_css_class('flat')
+        remove_btn.set_tooltip_text(_('Remove assertion'))
+        remove_btn.connect('clicked', lambda *_: self._remove_assertion_row(record, list_row))
+        row_box.append(remove_btn)
+
+        self._assertion_rows.append(record)
+        self._assertions_list.append(list_row)
+
+    def _remove_assertion_row(self, record, list_row: Gtk.ListBoxRow):
+        if record in self._assertion_rows:
+            self._assertion_rows.remove(record)
+        self._assertions_list.remove(list_row)
+
+    def get_assertion_rules(self) -> list[AssertionRule]:
+        """Return all configured assertion rules."""
+        rules: list[AssertionRule] = []
+        for _row, target_dd, field_entry, op_dd, expected_entry in self._assertion_rows:
+            target = ASSERTION_TARGETS[target_dd.get_selected()]
+            operator = ASSERTION_OPERATORS[op_dd.get_selected()]
+            rules.append(
+                AssertionRule(
+                    target=target,
+                    operator=operator,
+                    expected=expected_entry.get_text(),
+                    field_name=field_entry.get_text().strip(),
+                )
+            )
+        return rules
 
     def _update_auth_ui(self):
         auth_type = self.get_auth_type()
@@ -512,9 +629,13 @@ class RequestView(Gtk.Box):
         """Hide the inline error banner."""
         self.error_banner.set_revealed(False)
 
-    def show_response(self, response: ResponseData):
-        """Display a full HTTP response in the response viewer."""
-        self.response_view.show_response(response)
+    def show_response(
+        self,
+        response: ResponseData,
+        assertion_results: list[AssertionResult] | None = None,
+    ):
+        """Display a full HTTP response and optional assertion results."""
+        self.response_view.show_response(response, assertion_results=assertion_results)
 
     def show_loading_response(self):
         """Switch the response viewer into the loading state."""
