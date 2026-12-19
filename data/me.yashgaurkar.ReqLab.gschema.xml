@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="reqlab">
+  <enum id="me.yashgaurkar.ReqLab.ColorScheme">
+    <value nick="system" value="0"/>
+    <value nick="light" value="1"/>
+    <value nick="dark" value="2"/>
+  </enum>
+  <schema id="me.yashgaurkar.ReqLab" path="/me/yashgaurkar/ReqLab/">
+    <key name="color-scheme" enum="me.yashgaurkar.ReqLab.ColorScheme">
+      <default>'system'</default>
+      <summary>Color scheme</summary>
+      <description>Preferred application appearance: system, light, or dark.</description>
+    </key>
+    <key name="window-width" type="i">
+      <default>1000</default>
+      <summary>Window width</summary>
+    </key>
+    <key name="window-height" type="i">
+      <default>700</default>
+      <summary>Window height</summary>
+    </key>
+    <key name="window-maximized" type="b">
+      <default>false</default>
+      <summary>Window maximized state</summary>
+    </key>
+    <key name="sidebar-visible" type="b">
+      <default>true</default>
+      <summary>Sidebar visibility</summary>
+    </key>
+  </schema>
+</schemalist>

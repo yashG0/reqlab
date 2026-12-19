@@ -1,0 +1,22 @@
+# Build directories
+build/
+builddir/
+_build/
+.flatpak-builder/
+repo/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>me.yashgaurkar.ReqLab</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>ReqLab</name>
+  <summary>Explore, test, and understand APIs</summary>
+  <description>
+    <p>
+      ReqLab is a lightweight, native GNOME API testing workbench for building,
+      sending, inspecting, and organizing HTTP requests.
+    </p>
+  </description>
+
+  <developer id="me.yashgaurkar">
+    <name>Yash Gaurkar</name>
+  </developer>
+
+  <url type="homepage">https://yashgaurkar.me</url>
+
+  <translation type="gettext">reqlab</translation>
+  <launchable type="desktop-id">me.yashgaurkar.ReqLab.desktop</launchable>
+  <content_rating type="oars-1.1" />
+
+  <branding>
+    <color type="primary" scheme_preference="light">#3584e4</color>
+    <color type="primary" scheme_preference="dark">#1c71d8</color>
+  </branding>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-19">
+      <description translate="no">
+        <p>Initial application foundation with native GTK4 and Libadwaita shell.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=ReqLab
+Comment=Explore, test, and understand HTTP APIs
+Exec=reqlab
+Icon=me.yashgaurkar.ReqLab
+Terminal=false
+Type=Application
+Categories=Development;Network;Utility;
+Keywords=GTK;HTTP;API;REST;Testing;
+StartupNotify=true
+DBusActivatable=true
