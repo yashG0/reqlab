@@ -30,8 +30,7 @@ Detailed implementation notes kept out of the main `README.md`.
 - **Collection exports (`reqlab-collection` JSON)**: Do not include `auth_config`, and export unresolved request templates.
 - **cURL export**: Exports the unresolved `RequestConfig` from the editor.
 - **Extract tab**: Supports a per-rule **Secret** lock toggle that stores extracted values in `libsecret` instead of plaintext SQLite. Extracting into an existing `Secret` environment variable always preserves its secret storage (never falls back to plaintext).
-- **Current caveat**:
-  - Secrets typed **manually** into a raw custom Header (instead of the Auth tab or a `Secret` environment variable) are stored and exported as entered.
+- **Raw custom headers**: Headers like `Authorization`, `Proxy-Authorization`, `X-Api-Key`, `X-Auth-Token`, `Cookie`, and `Set-Cookie` display an inline warning icon when given a plaintext value (not a `{{variable}}`), and **Export Collections** redacts them to `{{REDACTED}}` by default unless the user opts to include raw headers.
 
 ## Related Docs
 

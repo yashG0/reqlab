@@ -29,6 +29,18 @@
   </branding>
 
   <releases>
+    <release version="2.2.0" date="2026-12-20">
+      <description translate="no">
+        <p>ReqLab 2.2.0 — Virtualized JSON Tree view, headless GTK4 CI smoke tests, sensitive header hygiene, and polish.</p>
+        <ul>
+          <li>Added lazy virtualized JSON Tree tab (Gtk.TreeListModel) supporting up to 5 MB responses with Copy Value and Copy JSON Path actions.</li>
+          <li>Added headless GTK4/Libadwaita smoke tests running under xvfb-run in GitHub Actions CI.</li>
+          <li>Added inline plaintext-secret header warnings and default-on redaction of sensitive headers during collection export.</li>
+          <li>Fixed asyncio cancellation warning ('Task exception was never retrieved') inside HttpClient.</li>
+          <li>Grouped shortcuts dialog into Tabs, Request, Response &amp; Search, and General sections, and updated po/POTFILES.in.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.1.0" date="2026-12-20">
       <description translate="no">
         <p>ReqLab 2.1.0 — Language-aware response rendering, smooth large-HTML performance, image preview, and CSV table view.</p>
