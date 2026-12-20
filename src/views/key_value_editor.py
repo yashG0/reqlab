@@ -24,6 +24,7 @@ from gettext import gettext as _
 from gi.repository import GObject, Gtk
 
 from ..core.request_builder import KeyValueEntry
+from ..core.variables import is_sensitive_plaintext_header
 
 
 class KeyValueRow(Gtk.Box):
@@ -34,8 +35,15 @@ class KeyValueRow(Gtk.Box):
         'remove-requested': (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
 
-    def __init__(self, key_placeholder='Key', value_placeholder='Value', entry=None):
+    def __init__(
+        self,
+        key_placeholder='Key',
+        value_placeholder='Value',
+        entry=None,
+        warn_sensitive_headers: bool = False,
+    ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._warn_sensitive = warn_sensitive_headers
         self.set_margin_top(4)
         self.set_margin_bottom(4)
         self.set_margin_start(6)
@@ -52,7 +60,7 @@ class KeyValueRow(Gtk.Box):
         self.key_entry.add_css_class('code')
         self.key_entry.set_placeholder_text(key_placeholder)
         self.key_entry.set_text('' if entry is None else entry.key)
-        self.key_entry.connect('changed', lambda *_: self.emit('changed'))
+        self.key_entry.connect('changed', self._on_field_changed)
         self.append(self.key_entry)
 
         self.value_entry = Gtk.Entry()
@@ -60,14 +68,38 @@ class KeyValueRow(Gtk.Box):
         self.value_entry.add_css_class('code')
         self.value_entry.set_placeholder_text(value_placeholder)
         self.value_entry.set_text('' if entry is None else entry.value)
-        self.value_entry.connect('changed', lambda *_: self.emit('changed'))
+        self.value_entry.connect('changed', self._on_field_changed)
         self.append(self.value_entry)
+
+        self.secret_warn_icon = Gtk.Image.new_from_icon_name('dialog-warning-symbolic')
+        self.secret_warn_icon.set_pixel_size(14)
+        self.secret_warn_icon.add_css_class('warning')
+        self.secret_warn_icon.set_tooltip_text(
+            _('Plaintext secret header — move to the Auth tab or a {{secret}} env variable to store in keyring.')
+        )
+        self.secret_warn_icon.set_visible(False)
+        self.append(self.secret_warn_icon)
+        self._update_secret_warning()
 
         remove_btn = Gtk.Button.new_from_icon_name('edit-delete-symbolic')
         remove_btn.add_css_class('flat')
         remove_btn.set_tooltip_text(_('Remove row'))
         remove_btn.connect('clicked', lambda *_: self.emit('remove-requested'))
         self.append(remove_btn)
+
+    def _on_field_changed(self, _entry):
+        self._update_secret_warning()
+        self.emit('changed')
+
+    def _update_secret_warning(self):
+        if not self._warn_sensitive:
+            self.secret_warn_icon.set_visible(False)
+            return
+        warn = is_sensitive_plaintext_header(
+            self.key_entry.get_text(),
+            self.value_entry.get_text(),
+        )
+        self.secret_warn_icon.set_visible(warn)
 
     def get_entry(self) -> KeyValueEntry:
         """Return the current row data."""
@@ -91,10 +123,12 @@ class KeyValueEditor(Gtk.Box):
         value_placeholder='Value',
         add_label='Add Row',
         empty_label='No entries yet.',
+        warn_sensitive_headers: bool = False,
     ):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self._key_placeholder = key_placeholder
         self._value_placeholder = value_placeholder
+        self._warn_sensitive = warn_sensitive_headers
         self._rows: list[KeyValueRow] = []
 
         self.set_margin_top(8)
@@ -141,6 +175,7 @@ class KeyValueEditor(Gtk.Box):
             key_placeholder=self._key_placeholder,
             value_placeholder=self._value_placeholder,
             entry=entry,
+            warn_sensitive_headers=self._warn_sensitive,
         )
         list_row = Gtk.ListBoxRow()
         list_row.set_activatable(False)

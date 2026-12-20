@@ -67,6 +67,39 @@ class TestExportAndAssertions(unittest.TestCase):
         self.assertEqual(imported_reqs[0]['collection_name'], 'Users')
         self.assertEqual(imported_reqs[0]['method'], 'GET')
 
+    def test_export_redacts_sensitive_plaintext_headers_only(self):
+        from src.core.variables import is_sensitive_plaintext_header
+
+        self.assertTrue(is_sensitive_plaintext_header('Authorization', 'Bearer sk-live-123'))
+        self.assertTrue(is_sensitive_plaintext_header('x-api-key', 'secret-key'))
+        self.assertFalse(is_sensitive_plaintext_header('Authorization', 'Bearer {{api_token}}'))
+        self.assertFalse(is_sensitive_plaintext_header('Content-Type', 'application/json'))
+
+        cols = [Collection(id=1, name='Auth')]
+        reqs = [
+            SavedRequest(
+                id=2,
+                collection_id=1,
+                name='Secure Call',
+                method='GET',
+                url='https://api.example.com/me',
+                headers=[
+                    KeyValueEntry('Authorization', 'Bearer raw-secret-value'),
+                    KeyValueEntry('X-Api-Key', '{{my_key}}'),
+                    KeyValueEntry('Accept', 'application/json'),
+                ],
+            )
+        ]
+        redacted = json.loads(export_collection_json(cols, reqs, redact_sensitive=True))
+        hdrs = {h['key']: h['value'] for h in redacted['requests'][0]['headers']}
+        self.assertEqual(hdrs['Authorization'], '{{REDACTED}}')
+        self.assertEqual(hdrs['X-Api-Key'], '{{my_key}}')
+        self.assertEqual(hdrs['Accept'], 'application/json')
+
+        unredacted = json.loads(export_collection_json(cols, reqs, redact_sensitive=False))
+        hdrs_raw = {h['key']: h['value'] for h in unredacted['requests'][0]['headers']}
+        self.assertEqual(hdrs_raw['Authorization'], 'Bearer raw-secret-value')
+
     def test_import_postman_v2_collection(self):
         postman = {
             'info': {

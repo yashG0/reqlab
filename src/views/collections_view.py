@@ -474,13 +474,31 @@ class CollectionsView(Gtk.Box):
         self.emit('toast', _('Imported {count} requests.').format(count=len(req_dicts)))
 
     def _on_export_clicked(self):
-        dialog = Gtk.FileDialog(title=_('Export Collections JSON'))
-        dialog.set_initial_name('reqlab-collections.json')
-        root = self.get_root()
-        window = root if isinstance(root, Gtk.Window) else None
-        dialog.save(window, None, self._on_export_finish)
+        dialog = Adw.AlertDialog(
+            heading=_('Export Collections'),
+            body=_('Redact plaintext values of sensitive headers (Authorization, X-Api-Key, Cookie) before exporting?'),
+        )
+        dialog.add_response('cancel', _('Cancel'))
+        dialog.add_response('raw', _('Include Raw Headers'))
+        dialog.add_response('redact', _('Export Redacted'))
+        dialog.set_response_appearance('redact', Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response('redact')
+        dialog.set_close_response('cancel')
 
-    def _on_export_finish(self, dialog: Gtk.FileDialog, result: Gio.AsyncResult):
+        def on_choice(_dlg, response):
+            if response not in ('redact', 'raw'):
+                return
+            redact = response == 'redact'
+            file_dialog = Gtk.FileDialog(title=_('Export Collections JSON'))
+            file_dialog.set_initial_name('reqlab-collections.json')
+            root = self.get_root()
+            window = root if isinstance(root, Gtk.Window) else None
+            file_dialog.save(window, None, lambda d, res: self._on_export_finish(d, res, redact))
+
+        dialog.connect('response', on_choice)
+        dialog.present(self.get_root())
+
+    def _on_export_finish(self, dialog: Gtk.FileDialog, result: Gio.AsyncResult, redact_sensitive: bool = True):
         try:
             gfile = dialog.save_finish(result)
         except GLib.Error:
@@ -491,6 +509,7 @@ class CollectionsView(Gtk.Box):
         payload = export_collection_json(
             self.repository.list_collections(),
             self.repository.list_requests(),
+            redact_sensitive=redact_sensitive,
         )
         try:
             with open(path, 'w', encoding='utf-8') as fh:
@@ -498,4 +517,9 @@ class CollectionsView(Gtk.Box):
         except OSError as exc:
             self.emit('toast', _('Export failed: {err}').format(err=exc))
             return
-        self.emit('toast', _('Collections exported.'))
+        msg = (
+            _('Collections exported (sensitive headers redacted).')
+            if redact_sensitive
+            else _('Collections exported.')
+        )
+        self.emit('toast', msg)

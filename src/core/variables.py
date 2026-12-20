@@ -29,6 +29,26 @@ VARIABLE_PATTERN = re.compile(r'\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}')
 AUTH_TYPES = ('none', 'bearer', 'basic', 'api_key')
 API_KEY_LOCATIONS = ('header', 'query')
 SECRET_MASK = '••••••••'
+SENSITIVE_HEADER_NAMES = frozenset({
+    'authorization',
+    'proxy-authorization',
+    'x-api-key',
+    'x-auth-token',
+    'cookie',
+    'set-cookie',
+})
+
+
+def is_sensitive_plaintext_header(key: str, value: str) -> bool:
+    """Return True if a header looks like a hardcoded secret (not a {{variable}} placeholder)."""
+    cleaned_key = key.strip().lower()
+    cleaned_val = value.strip()
+    if not cleaned_key or not cleaned_val:
+        return False
+    if cleaned_key not in SENSITIVE_HEADER_NAMES:
+        return False
+    # If the entire value is (or references) a template variable, it is not plaintext.
+    return not VARIABLE_PATTERN.search(cleaned_val)
 
 
 def substitute_variables(text: str, variables: dict[str, str]) -> str:

@@ -119,6 +119,14 @@ class TestGtkViewsSmoke(unittest.TestCase):
         self.assertTrue(rules[0].is_secret)
         self.assertEqual(rules[0].variable_name, 'tok')
 
+        # Verify sensitive plaintext header warning icon
+        from src.core.request_builder import KeyValueEntry
+        rv.headers_editor.add_row(KeyValueEntry('Authorization', 'Bearer raw-secret'))
+        row = rv.headers_editor._rows[-1]
+        self.assertTrue(row.secret_warn_icon.get_visible())
+        row.value_entry.set_text('Bearer {{auth_token}}')
+        self.assertFalse(row.secret_warn_icon.get_visible())
+
     def test_main_window_tab_lifecycle_with_temp_db(self):
         if not self.has_resource:
             self.skipTest('Compiled reqlab.gresource not found')

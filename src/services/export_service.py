@@ -31,6 +31,7 @@ from ..core.request_builder import (
     build_headers_dict,
     build_url_with_params,
 )
+from ..core.variables import is_sensitive_plaintext_header
 from ..database.models import Collection, SavedRequest
 
 
@@ -133,8 +134,15 @@ def export_request_to_curl(config: RequestConfig) -> str:
 def export_collection_json(
     collections: list[Collection],
     requests: list[SavedRequest],
+    redact_sensitive: bool = True,
 ) -> str:
     """Serialize collections and saved requests into ReqLab's JSON export format."""
+    def _export_header(h) -> dict[str, Any]:
+        value = h.value
+        if redact_sensitive and is_sensitive_plaintext_header(h.key, h.value):
+            value = '{{REDACTED}}'
+        return {'key': h.key, 'value': value, 'enabled': h.enabled}
+
     payload = {
         'format': 'reqlab-collection',
         'version': 1,
@@ -156,10 +164,7 @@ def export_collection_json(
                     {'key': p.key, 'value': p.value, 'enabled': p.enabled}
                     for p in req.params
                 ],
-                'headers': [
-                    {'key': h.key, 'value': h.value, 'enabled': h.enabled}
-                    for h in req.headers
-                ],
+                'headers': [_export_header(h) for h in req.headers],
                 'body_mode': req.body_mode,
                 'body': req.body,
             }

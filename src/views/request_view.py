@@ -218,6 +218,7 @@ class RequestView(Gtk.Box):
             value_placeholder=_('Value'),
             add_label=_('Add Header'),
             empty_label=_('No request headers.'),
+            warn_sensitive_headers=True,
         )
         self.headers_editor.connect('changed', lambda *_: self._on_input_changed())
         self._headers_page = self.config_stack.add_titled(self.headers_editor, 'headers', _('Headers'))
