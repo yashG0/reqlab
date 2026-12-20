@@ -19,6 +19,7 @@
 
 """Compact 2-row HTTP response inspection view."""
 
+import json
 import logging
 import re
 import shutil
@@ -79,6 +80,74 @@ def _derive_save_filename(response: ResponseData, parsed: ParsedResponse | None)
     return f'{base}.{ext}' if base else f'response.{ext}'
 
 
+MAX_JSON_TREE_CHILDREN = 500
+
+
+class _JsonTreeNode(GObject.Object):
+    """Lightweight node wrapper for the virtualized Gtk.TreeListModel JSON viewer."""
+
+    def __init__(self, key: str, value: object, path: str, is_summary: bool = False):
+        super().__init__()
+        self.key = key
+        self.value = value
+        self.path = path
+        self.is_summary = is_summary
+
+    @property
+    def is_expandable(self) -> bool:
+        return not self.is_summary and isinstance(self.value, (dict, list)) and bool(self.value)
+
+    def value_preview(self) -> tuple[str, str]:
+        """Return (display_text, css_class) for the node value."""
+        if self.is_summary:
+            return (str(self.value), 'dim-label')
+        val = self.value
+        if isinstance(val, dict):
+            n = len(val)
+            return (f'{{{n} {"key" if n == 1 else "keys"}}}', 'dim-label')
+        if isinstance(val, list):
+            n = len(val)
+            return (f'[{n} {"item" if n == 1 else "items"}]', 'dim-label')
+        if val is None:
+            return ('null', 'json-null')
+        if isinstance(val, bool):
+            return ('true' if val else 'false', 'json-bool')
+        if isinstance(val, (int, float)):
+            return (str(val), 'json-number')
+        text = str(val)
+        if len(text) > 160:
+            text = text[:160] + '…'
+        return (json.dumps(text, ensure_ascii=False), 'json-string')
+
+    def copy_value_text(self) -> str:
+        if isinstance(self.value, (dict, list)):
+            return json.dumps(self.value, indent=2, ensure_ascii=False)
+        if self.value is None:
+            return 'null'
+        if isinstance(self.value, bool):
+            return 'true' if self.value else 'false'
+        return str(self.value)
+
+
+def _populate_json_store(store: Gio.ListStore, value: object, parent_path: str):
+    if isinstance(value, dict):
+        items = list(value.items())
+        for k, v in items[:MAX_JSON_TREE_CHILDREN]:
+            key_s = str(k)
+            path = f'{parent_path}.{key_s}' if parent_path else key_s
+            store.append(_JsonTreeNode(key_s, v, path))
+        extra = len(items) - MAX_JSON_TREE_CHILDREN
+        if extra > 0:
+            store.append(_JsonTreeNode('…', f'{extra} more keys (use Save for full body)', parent_path, is_summary=True))
+    elif isinstance(value, list):
+        for idx, v in enumerate(value[:MAX_JSON_TREE_CHILDREN]):
+            path = f'{parent_path}.{idx}' if parent_path else str(idx)
+            store.append(_JsonTreeNode(str(idx), v, path))
+        extra = len(value) - MAX_JSON_TREE_CHILDREN
+        if extra > 0:
+            store.append(_JsonTreeNode('…', f'{extra} more items (use Save for full body)', parent_path, is_summary=True))
+
+
 class _CsvRowObject(GObject.Object):
     """Lightweight wrapper holding one CSV/TSV row for Gtk.ColumnView."""
 
@@ -110,6 +179,8 @@ class ResponseView(Gtk.Box):
         self._updating_wrap = False
         self._updating_mode = False
         self._body_dirty = False
+        self._json_tree_dirty = False
+        self._json_tree_data: object = None
 
         self._stack = Gtk.Stack()
         self._stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -367,6 +438,10 @@ class ResponseView(Gtk.Box):
         body_tab = self._build_body_tab()
         self.body_page = self.view_stack.add_titled(body_tab, 'body', _('Body'))
 
+        tree_tab = self._build_json_tree_tab()
+        self.tree_page = self.view_stack.add_titled(tree_tab, 'tree', _('Tree'))
+        self.tree_page.set_visible(False)
+
         preview_tab = self._build_preview_tab()
         self.preview_page = self.view_stack.add_titled(preview_tab, 'preview', _('Preview'))
         self.preview_page.set_visible(False)
@@ -451,12 +526,157 @@ class ResponseView(Gtk.Box):
         if is_body and self._body_dirty:
             self._body_dirty = False
             self._refresh_body_text(reset_scroll=True)
+        if name == 'tree' and self._json_tree_dirty:
+            self._json_tree_dirty = False
+            self._rebuild_json_tree_model(self._json_tree_data)
         if is_body:
             self.copy_button.set_tooltip_text(_('Copy response body'))
         elif name == 'headers':
             self.copy_button.set_tooltip_text(_('Copy all response headers'))
         elif name == 'preview':
             self.copy_button.set_tooltip_text(_('Copy image source if text'))
+
+    def _build_json_tree_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(6)
+        box.set_margin_bottom(8)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._tree_meta_label = Gtk.Label(xalign=0)
+        self._tree_meta_label.add_css_class('meta-label')
+        self._tree_meta_label.add_css_class('caption')
+        self._tree_meta_label.set_hexpand(True)
+        toolbar.append(self._tree_meta_label)
+
+        collapse_btn = Gtk.Button(label=_('Collapse All'))
+        collapse_btn.add_css_class('flat')
+        collapse_btn.connect('clicked', lambda *_: self._collapse_json_tree())
+        toolbar.append(collapse_btn)
+        box.append(toolbar)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_vexpand(True)
+        scrolled.add_css_class('card')
+
+        factory = Gtk.SignalListItemFactory()
+        factory.connect('setup', self._on_json_tree_setup)
+        factory.connect('bind', self._on_json_tree_bind)
+
+        self._json_tree_view = Gtk.ListView.new(None, factory)
+        self._json_tree_view.add_css_class('code')
+        scrolled.set_child(self._json_tree_view)
+        box.append(scrolled)
+        return box
+
+    def _on_json_tree_setup(self, _factory, list_item):
+        expander = Gtk.TreeExpander()
+        row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row_box.set_margin_top(2)
+        row_box.set_margin_bottom(2)
+        row_box.set_margin_end(8)
+
+        key_lbl = Gtk.Label(xalign=0)
+        key_lbl.add_css_class('json-key')
+        row_box.append(key_lbl)
+
+        sep_lbl = Gtk.Label(label=':')
+        sep_lbl.add_css_class('dim-label')
+        row_box.append(sep_lbl)
+
+        val_lbl = Gtk.Label(xalign=0)
+        val_lbl.set_hexpand(True)
+        val_lbl.set_ellipsize(3)  # END
+        val_lbl.set_selectable(True)
+        row_box.append(val_lbl)
+
+        copy_menu_btn = Gtk.MenuButton()
+        copy_menu_btn.set_icon_name('edit-copy-symbolic')
+        copy_menu_btn.add_css_class('flat')
+        copy_menu_btn.set_tooltip_text(_('Copy value or JSON path'))
+        row_box.append(copy_menu_btn)
+
+        expander.set_child(row_box)
+        list_item.set_child(expander)
+
+    def _on_json_tree_bind(self, _factory, list_item):
+        tree_row = list_item.get_item()
+        expander = list_item.get_child()
+        expander.set_list_row(tree_row)
+        node = tree_row.get_item()
+        row_box = expander.get_child()
+
+        key_lbl = row_box.get_first_child()
+        sep_lbl = key_lbl.get_next_sibling()
+        val_lbl = sep_lbl.get_next_sibling()
+        copy_menu_btn = val_lbl.get_next_sibling()
+
+        key_lbl.set_text(node.key)
+        text, css_cls = node.value_preview()
+        val_lbl.set_text(text)
+        for cls in ('dim-label', 'json-string', 'json-number', 'json-bool', 'json-null'):
+            val_lbl.remove_css_class(cls)
+        val_lbl.add_css_class(css_cls)
+
+        copy_menu_btn.set_visible(not node.is_summary)
+        if not node.is_summary:
+            pop = Gtk.Popover()
+            pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            pop_box.set_margin_top(4)
+            pop_box.set_margin_bottom(4)
+            pop_box.set_margin_start(4)
+            pop_box.set_margin_end(4)
+
+            def copy_text(val: str, toast_msg: str):
+                pop.popdown()
+                display = Gdk.Display.get_default()
+                if display is not None:
+                    display.get_clipboard().set(val)
+                    self.emit('toast', toast_msg)
+
+            btn_val = Gtk.Button(label=_('Copy Value'))
+            btn_val.add_css_class('flat')
+            btn_val.connect('clicked', lambda *_, n=node: copy_text(n.copy_value_text(), _('Copied JSON value.')))
+            pop_box.append(btn_val)
+
+            btn_path = Gtk.Button(label=_('Copy Path ({p})').format(p=node.path[:32]))
+            btn_path.add_css_class('flat')
+            btn_path.connect('clicked', lambda *_, n=node: copy_text(n.path, _('Copied JSON path: {p}').format(p=n.path)))
+            pop_box.append(btn_path)
+
+            pop.set_child(pop_box)
+            copy_menu_btn.set_popover(pop)
+
+    def _create_json_child_model(self, node: _JsonTreeNode):
+        if not node.is_expandable:
+            return None
+        store = Gio.ListStore.new(_JsonTreeNode)
+        _populate_json_store(store, node.value, node.path)
+        return store
+
+    def _rebuild_json_tree_model(self, data: object):
+        if not isinstance(data, (dict, list)):
+            self._json_tree_view.set_model(None)
+            self._tree_meta_label.set_text('')
+            return
+        root_store = Gio.ListStore.new(_JsonTreeNode)
+        _populate_json_store(root_store, data, '')
+        tree_model = Gtk.TreeListModel.new(
+            root_store,
+            False,  # passthrough
+            False,  # autoexpand
+            self._create_json_child_model,
+        )
+        selection = Gtk.NoSelection.new(tree_model)
+        self._json_tree_view.set_model(selection)
+        if isinstance(data, dict):
+            self._tree_meta_label.set_text(_('Object with {n} top-level keys').format(n=len(data)))
+        else:
+            self._tree_meta_label.set_text(_('Array with {n} items').format(n=len(data)))
+
+    def _collapse_json_tree(self):
+        self._rebuild_json_tree_model(self._json_tree_data)
 
     def _build_preview_tab(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1199,6 +1419,11 @@ class ResponseView(Gtk.Box):
         self._populate_assertions(assertion_results)
         set_code_language(self.body_buffer, parsed.language_id)
 
+        # Configure lazy virtualized JSON Tree tab
+        self._json_tree_data = parsed.json_data if parsed.has_json_tree else None
+        self.tree_page.set_visible(parsed.has_json_tree)
+        self._json_tree_dirty = parsed.has_json_tree
+
         # Show Preview for raster images (keep Body for SVG & all text/binary-fallback responses)
         has_preview = self.preview_page.get_visible()
         has_table = self.table_page.get_visible()
@@ -1211,6 +1436,12 @@ class ResponseView(Gtk.Box):
             self.body_buffer.set_text('')
         elif has_table:
             self.view_stack.set_visible_child_name('table')
+            self._body_dirty = True
+        elif parsed.has_json_tree and parsed.is_truncated:
+            # For huge >512 KB JSON responses, open straight to the full lazy Tree view!
+            self.view_stack.set_visible_child_name('tree')
+            self._json_tree_dirty = False
+            self._rebuild_json_tree_model(self._json_tree_data)
             self._body_dirty = True
         else:
             self.view_stack.set_visible_child_name('body')

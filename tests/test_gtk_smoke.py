@@ -53,9 +53,13 @@ class TestGtkViewsSmoke(unittest.TestCase):
         rv._apply_parsed_response(rv._render_generation, r_json, parse_response(r_json), [])
         self.assertEqual(rv.format_badge.get_text(), 'JSON')
         self.assertTrue(rv.body_page.get_visible())
+        self.assertTrue(rv.tree_page.get_visible())
         self.assertFalse(rv.preview_page.get_visible())
         self.assertFalse(rv.table_page.get_visible())
         self.assertFalse(rv.wrap_warn_icon.get_visible())
+        # Trigger lazy JSON tree model build
+        rv.view_stack.set_visible_child_name('tree')
+        self.assertIsNotNone(rv._json_tree_view.get_model())
 
         # Minified HTML with long line
         long_js = 'a' * 5000

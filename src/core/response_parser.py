@@ -31,6 +31,7 @@ from .http_client import ResponseData
 
 MAX_PREVIEW_BYTES = 512 * 1024       # 512 KB preview cap (D2)
 MAX_FORMAT_BYTES = 256 * 1024        # 256 KB pretty-print cap to stay snappy
+MAX_TREE_JSON_BYTES = 5 * 1024 * 1024  # 5 MB lazy JSON tree cap
 MAX_LONG_LINE_CHARS = 4096           # Auto-disable wrap above this line length
 MAX_HIGHLIGHT_BYTES = 384 * 1024     # Disable syntax highlighting above this size
 MAX_HIGHLIGHT_LINE_CHARS = 65536     # Disable syntax highlighting above this max line len
@@ -100,6 +101,8 @@ class ParsedResponse:
     is_image: bool = False
     line_count: int = 0
     minified_warning: str = ''
+    has_json_tree: bool = False
+    json_data: object = None
 
 
 def format_size(size_bytes: int) -> str:
@@ -602,6 +605,8 @@ def parse_response(
     is_truncated = False
     is_json = False
     is_formatted = False
+    has_json_tree = False
+    json_data = None
     notices: list[str] = []
 
     if response.size_bytes > max_preview_bytes:
@@ -611,6 +616,19 @@ def parse_response(
             f'Response is large ({size_display}). Showing the first '
             f'{format_size(max_preview_bytes)}. Use Save or Copy for the full body.'
         )
+        # Still parse JSON up to MAX_TREE_JSON_BYTES for the lazy virtualized Tree view
+        if (
+            lang_id == 'json'
+            and format_label != 'NDJSON'
+            and response.size_bytes <= MAX_TREE_JSON_BYTES
+        ):
+            try:
+                json_data = json.loads(raw_text)
+                if isinstance(json_data, (dict, list)):
+                    has_json_tree = True
+                    is_json = True
+            except json.JSONDecodeError:
+                json_data = None
     else:
         raw_preview = raw_text
         formatted_preview = raw_text
@@ -628,6 +646,9 @@ def parse_response(
                     formatted_preview = json.dumps(parsed, indent=2, ensure_ascii=False)
                     is_json = True
                     is_formatted = True
+                    if isinstance(parsed, (dict, list)):
+                        json_data = parsed
+                        has_json_tree = True
                 except json.JSONDecodeError as exc:
                     notices.append(
                         f'Invalid JSON (line {exc.lineno}, column {exc.colno}): {exc.msg}. Showing raw text.'
@@ -644,6 +665,15 @@ def parse_response(
             notices.append(
                 f'Large {format_label} response ({size_display}); auto-formatting skipped for speed.'
             )
+            if lang_id == 'json' and format_label != 'NDJSON' and response.size_bytes <= MAX_TREE_JSON_BYTES:
+                try:
+                    parsed = json.loads(raw_text)
+                    if isinstance(parsed, (dict, list)):
+                        json_data = parsed
+                        has_json_tree = True
+                        is_json = True
+                except json.JSONDecodeError:
+                    pass
 
     max_line_len = measure_max_line_length(formatted_preview)
     has_long_lines = max_line_len > MAX_LONG_LINE_CHARS
@@ -676,6 +706,8 @@ def parse_response(
         is_image=is_img,
         line_count=line_count,
         minified_warning=minified_warning,
+        has_json_tree=has_json_tree,
+        json_data=json_data,
     )
 
 

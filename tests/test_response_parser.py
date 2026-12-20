@@ -187,6 +187,16 @@ class TestResponseParser(unittest.TestCase):
         self.assertEqual(len(parsed.raw_body.encode('utf-8')), 128)
         self.assertIn('large', parsed.notice.lower())
 
+    def test_large_json_still_exposes_tree_data(self):
+        import json
+        payload = json.dumps({'items': [{'id': i, 'name': f'item-{i}'} for i in range(40)]}).encode('utf-8')
+        res = _make_response(payload, 'application/json')
+        parsed = parse_response(res, max_preview_bytes=128)
+        self.assertTrue(parsed.is_truncated)
+        self.assertTrue(parsed.is_json)
+        self.assertTrue(parsed.has_json_tree)
+        self.assertEqual(len(parsed.json_data['items']), 40)
+
 
 if __name__ == '__main__':
     unittest.main()

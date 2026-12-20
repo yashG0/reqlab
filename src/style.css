@@ -154,3 +154,26 @@
   color: @error_color;
   font-weight: 600;
 }
+
+/* JSON Tree value type tints (Libadwaita semantic colors) */
+.json-key {
+  font-weight: 600;
+}
+
+.json-string {
+  color: @success_color;
+}
+
+.json-number {
+  color: @accent_color;
+}
+
+.json-bool {
+  color: @warning_color;
+  font-weight: 600;
+}
+
+.json-null {
+  opacity: 0.55;
+  font-style: italic;
+}

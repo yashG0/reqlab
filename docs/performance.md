@@ -14,6 +14,9 @@
 | History page (100k rows DB) | < 200 ms | 1.1 ms query (`LIMIT 200`) | **1.11 ms** keyset (`before_id=50000`) | SQLite `WAL`, schema v2 indexes, 1000-row retention cap |
 | Collections load (10k requests) | < 50 ms | **52.82 ms** *(over budget)* | **23.96 ms** (`list_request_summaries`) | **2.2× faster** — skips body/params/headers blobs |
 | 20 MB response peak RSS | Near baseline | **424.6 MB** peak RSS | **85.4 MB** peak (`80.5 MB` before) | **5× lower peak RSS** via streaming + temp-file spill |
+| 2.32 MB JSON (18k objects) Tree | < 50 ms UI block | Truncated unformatted text | **18.6 ms** off-thread parse · **1.7 ms** tree mount | Lazy `Gtk.TreeListModel` (`MAX_TREE_JSON_BYTES = 5 MB`, 500 children/node) |
+| Minified HTML (~58 KB + 17.5 KB line) | Smooth 60 FPS | Pango wrap stall | **12.8 ms** off-thread format · **2.5 ms** initial highlight | Wrap disabled > 4,096 chars; `GLib.PRIORITY_LOW` chunked insert |
+| 600-row CSV Table | < 50 ms | Raw text dump | **0.3 ms** parse | Virtualized `Gtk.ColumnView` + `Gio.ListStore` |
 
 ## Top 10 Slowest Imports (`python3 -X importtime`)
 
