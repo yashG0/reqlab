@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/yashG0/reqlab/actions/workflows/ci.yml"><img src="https://github.com/yashG0/reqlab/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/yashG0/reqlab/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/version-2.0.0-3584e4?style=flat-square" alt="Version 2.0.0" /></a>
+    <a href="https://github.com/yashG0/reqlab/releases/tag/v2.1.0"><img src="https://img.shields.io/badge/version-2.1.0-3584e4?style=flat-square" alt="Version 2.1.0" /></a>
     <img src="https://img.shields.io/badge/platform-Linux-2d2d2d?style=flat-square&logo=linux&logoColor=white" alt="Platform Linux" />
     <img src="https://img.shields.io/badge/UI-GTK4%20%2B%20Libadwaita-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GTK4 + Libadwaita" />
     <a href="COPYING"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-green?style=flat-square" alt="GPL-3.0-or-later" /></a>
@@ -64,7 +64,7 @@ Most API clients (Postman, Insomnia, Hoppscotch, Bruno) ship inside a browser or
 - **Multi-Tab Workspace** — Independent request tabs with dirty dots, duplicate, reopen closed (`Ctrl+Shift+T`), and context menus.
 - **HTTP Request Builder** — `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS` with params, headers, auth (`Bearer`, `Basic`, `API Key`), and `None` / `JSON` / `Raw` / `Form` / `Multipart` bodies.
 - **Smart JSON Editor** — Syntax highlighting, auto-closing pairs, live validation, Format, Minify, and Clear (optional `GtkSourceView 5`).
-- **Async Response Viewer** — Persistent 60/40 split, `Body` / `Headers` / `Cookies` tabs, `Formatted | Raw`, wrap toggle, find with match counts, smart save filenames, and large-response guards.
+- **Async Response Viewer** — Language-aware formatting & highlighting (JSON, NDJSON, HTML, XML, SVG, CSS, JS, TS, YAML, MD, SQL, Form), native image **Preview**, virtualized CSV/TSV **Table**, `Headers` / `Cookies` tabs, `Formatted | Raw`, find with match counts, and smooth large/minified response guards.
 - **Collections & History** — Local SQLite storage with folders, search, day-grouped history, method/status filters, repeat badges, and Undo delete toasts.
 - **Environments & Secrets** — `{{variables}}` with `Text` / `Secret` types backed by `libsecret` (see [Security & Secrets](docs/architecture.md#security--secret-storage) for caveats on manual headers).
 - **Import, Export & Chaining** — cURL import/export, ReqLab JSON, Postman Collection v2.1 import, response Assertions, and variable Extraction.
@@ -127,7 +127,7 @@ A Flatpak manifest is also available at [`packaging/me.yashgaurkar.ReqLab.json`]
 
 ## Testing
 
-The automated test suite (**48 unit & lifecycle tests**) covers the UI-independent layers: `core/` (request builder, HTTP client with mock transport, response parser, variables/auth, chaining, assertions), `database/` (SQLite CRUD & migrations), and `services/` (cURL & collection import/export). GTK views are currently tested manually.
+The automated test suite (**55 unit & lifecycle tests**) covers the UI-independent layers: `core/` (request builder, HTTP client with mock transport, response parser, variables/auth, chaining, assertions), `database/` (SQLite CRUD & migrations), and `services/` (cURL & collection import/export). GTK views are currently tested manually.
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -158,7 +158,7 @@ reqlab/
 │   ├── main.py          # Application entry point, logging, theme & preferences
 │   ├── window.py        # Main window, tabs, actions, and orchestration
 │   └── style.css        # Restrained semantic Libadwaita styling
-└── tests/               # Automated unit & lifecycle tests (48 tests)
+└── tests/               # Automated unit & lifecycle tests (55 tests)
 ```
 
 ---

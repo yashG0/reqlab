@@ -75,6 +75,17 @@
   opacity: 0.78;
 }
 
+/* Compact format pill (JSON, HTML, SVG, CSV, PNG...) */
+.format-pill {
+  font-size: 0.78em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background-color: alpha(currentColor, 0.09);
+  opacity: 0.85;
+}
+
 /* Method semantic labels (aligned 7-char mono in lists) */
 .method-get {
   color: @success_color;

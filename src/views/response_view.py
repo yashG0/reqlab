@@ -22,6 +22,7 @@
 import logging
 import re
 import shutil
+import threading
 from gettext import gettext as _
 from urllib.parse import urlsplit
 
@@ -29,8 +30,23 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from ..core.assertions import AssertionResult
 from ..core.http_client import RequestError, ResponseData
-from ..core.response_parser import ParsedResponse, parse_response, parse_set_cookies
-from .code_view import HAS_GTK_SOURCE, GtkSource, create_code_view, set_code_language
+from ..core.response_parser import (
+    MAX_HIGHLIGHT_BYTES,
+    MAX_HIGHLIGHT_LINE_CHARS,
+    MAX_LONG_LINE_CHARS,
+    ParsedResponse,
+    measure_max_line_length,
+    parse_csv_preview,
+    parse_response,
+    parse_set_cookies,
+)
+from .code_view import (
+    HAS_GTK_SOURCE,
+    GtkSource,
+    create_code_view,
+    set_code_language,
+    set_highlight_syntax,
+)
 
 logger = logging.getLogger('reqlab.response_view')
 
@@ -59,14 +75,16 @@ def _derive_save_filename(response: ResponseData, parsed: ParsedResponse | None)
     if base and '.' in base:
         return base
 
-    ext = 'json' if (parsed and parsed.is_json) else 'txt'
-    if parsed and parsed.is_binary:
-        ext = 'bin'
-    elif 'html' in response.content_type.lower():
-        ext = 'html'
-    elif 'xml' in response.content_type.lower():
-        ext = 'xml'
+    ext = parsed.file_ext if (parsed and parsed.file_ext) else 'txt'
     return f'{base}.{ext}' if base else f'response.{ext}'
+
+
+class _CsvRowObject(GObject.Object):
+    """Lightweight wrapper holding one CSV/TSV row for Gtk.ColumnView."""
+
+    def __init__(self, cells: list[str]):
+        super().__init__()
+        self.cells = cells
 
 
 class ResponseView(Gtk.Box):
@@ -87,6 +105,11 @@ class ResponseView(Gtk.Box):
         self._search_debounce_id: int | None = None
         self._insert_idle_id: int | None = None
         self._insert_generation = 0
+        self._render_generation = 0
+        self._user_wrap_pref = True
+        self._updating_wrap = False
+        self._updating_mode = False
+        self._body_dirty = False
 
         self._stack = Gtk.Stack()
         self._stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -263,6 +286,13 @@ class ResponseView(Gtk.Box):
         self.content_type_label.set_ellipsize(3)  # END
         status_bar.append(self.content_type_label)
 
+        self.format_badge = Gtk.Label()
+        self.format_badge.add_css_class('format-pill')
+        self.format_badge.set_valign(Gtk.Align.CENTER)
+        self.format_badge.set_tooltip_text(_('Detected response format'))
+        self.format_badge.set_visible(False)
+        status_bar.append(self.format_badge)
+
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
         status_bar.append(spacer)
@@ -335,7 +365,15 @@ class ResponseView(Gtk.Box):
         self.view_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
 
         body_tab = self._build_body_tab()
-        self.view_stack.add_titled(body_tab, 'body', _('Body'))
+        self.body_page = self.view_stack.add_titled(body_tab, 'body', _('Body'))
+
+        preview_tab = self._build_preview_tab()
+        self.preview_page = self.view_stack.add_titled(preview_tab, 'preview', _('Preview'))
+        self.preview_page.set_visible(False)
+
+        table_tab = self._build_table_tab()
+        self.table_page = self.view_stack.add_titled(table_tab, 'table', _('Table'))
+        self.table_page.set_visible(False)
 
         headers_tab = self._build_headers_tab()
         self.headers_page = self.view_stack.add_titled(headers_tab, 'headers', _('Headers'))
@@ -378,6 +416,13 @@ class ResponseView(Gtk.Box):
         mode_bar.append(self.raw_btn)
         self.body_controls_box.append(mode_bar)
 
+        self.wrap_warn_icon = Gtk.Image.new_from_icon_name('dialog-information-symbolic')
+        self.wrap_warn_icon.set_pixel_size(14)
+        self.wrap_warn_icon.add_css_class('dim-label')
+        self.wrap_warn_icon.set_valign(Gtk.Align.CENTER)
+        self.wrap_warn_icon.set_visible(False)
+        self.body_controls_box.append(self.wrap_warn_icon)
+
         self.wrap_toggle = Gtk.ToggleButton()
         self.wrap_toggle.set_icon_name('view-wrapped-symbolic')
         self.wrap_toggle.set_active(True)
@@ -400,12 +445,147 @@ class ResponseView(Gtk.Box):
         self._stack.add_named(container, 'response')
 
     def _on_response_tab_changed(self, _stack, _pspec):
-        is_body = self.view_stack.get_visible_child_name() == 'body'
+        name = self.view_stack.get_visible_child_name()
+        is_body = name == 'body'
         self.body_controls_box.set_visible(is_body)
+        if is_body and self._body_dirty:
+            self._body_dirty = False
+            self._refresh_body_text(reset_scroll=True)
         if is_body:
             self.copy_button.set_tooltip_text(_('Copy response body'))
-        elif self.view_stack.get_visible_child_name() == 'headers':
+        elif name == 'headers':
             self.copy_button.set_tooltip_text(_('Copy all response headers'))
+        elif name == 'preview':
+            self.copy_button.set_tooltip_text(_('Copy image source if text'))
+
+    def _build_preview_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        self._preview_meta_label = Gtk.Label(xalign=0.5)
+        self._preview_meta_label.add_css_class('meta-label')
+        self._preview_meta_label.add_css_class('caption')
+        self._preview_meta_label.add_css_class('numeric')
+        box.append(self._preview_meta_label)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_vexpand(True)
+        scrolled.add_css_class('card')
+
+        self._preview_picture = Gtk.Picture()
+        self._preview_picture.set_can_shrink(True)
+        self._preview_picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self._preview_picture.set_halign(Gtk.Align.CENTER)
+        self._preview_picture.set_valign(Gtk.Align.CENTER)
+        self._preview_picture.set_margin_top(16)
+        self._preview_picture.set_margin_bottom(16)
+        self._preview_picture.set_margin_start(16)
+        self._preview_picture.set_margin_end(16)
+        scrolled.set_child(self._preview_picture)
+        box.append(scrolled)
+        return box
+
+    def _build_table_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(6)
+        box.set_margin_bottom(8)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        self._table_meta_label = Gtk.Label(xalign=0)
+        self._table_meta_label.add_css_class('meta-label')
+        self._table_meta_label.add_css_class('caption')
+        self._table_meta_label.add_css_class('numeric')
+        box.append(self._table_meta_label)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_vexpand(True)
+        scrolled.add_css_class('card')
+
+        self._csv_store = Gio.ListStore.new(_CsvRowObject)
+        self._csv_selection = Gtk.NoSelection.new(self._csv_store)
+        self._csv_column_view = Gtk.ColumnView.new(self._csv_selection)
+        self._csv_column_view.set_show_column_separators(True)
+        self._csv_column_view.set_show_row_separators(True)
+        self._csv_column_view.add_css_class('code')
+        scrolled.set_child(self._csv_column_view)
+        box.append(scrolled)
+        return box
+
+    def _populate_image_preview(self, response: ResponseData, parsed: ParsedResponse) -> str:
+        if not parsed.is_image:
+            self.preview_page.set_visible(False)
+            self._preview_picture.set_paintable(None)
+            self._preview_meta_label.set_text('')
+            return ''
+        try:
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(response.body_bytes))
+            self._preview_picture.set_paintable(texture)
+            dims = f'{texture.get_width()} × {texture.get_height()} px'
+            mime = response.content_type.split(';', 1)[0].strip()
+            self._preview_meta_label.set_text(f'{dims} · {mime} · {parsed.size_display}')
+            self.preview_page.set_visible(True)
+            return dims
+        except Exception as exc:
+            logger.debug('Could not decode image preview: %s', exc)
+            self.preview_page.set_visible(False)
+            self._preview_picture.set_paintable(None)
+            self._preview_meta_label.set_text('')
+            return ''
+
+    def _populate_csv_table(self, parsed: ParsedResponse):
+        # Clear existing columns
+        cols_model = self._csv_column_view.get_columns()
+        while cols_model.get_n_items() > 0:
+            self._csv_column_view.remove_column(cols_model.get_item(0))
+        self._csv_store.remove_all()
+
+        if parsed.format_label not in ('CSV', 'TSV') or parsed.is_binary:
+            self.table_page.set_visible(False)
+            return
+
+        delimiter = '\t' if parsed.format_label == 'TSV' else ','
+        headers, rows, truncated = parse_csv_preview(parsed.raw_body, delimiter=delimiter)
+        if not headers:
+            self.table_page.set_visible(False)
+            return
+
+        for col_idx, header_text in enumerate(headers):
+            factory = Gtk.SignalListItemFactory()
+
+            def on_setup(_f, list_item):
+                lbl = Gtk.Label(xalign=0)
+                lbl.set_ellipsize(3)  # END
+                lbl.set_margin_start(6)
+                lbl.set_margin_end(6)
+                lbl.set_margin_top(3)
+                lbl.set_margin_bottom(3)
+                list_item.set_child(lbl)
+
+            def on_bind(_f, list_item, idx=col_idx):
+                item = list_item.get_item()
+                lbl = list_item.get_child()
+                if item is not None and lbl is not None:
+                    val = item.cells[idx] if idx < len(item.cells) else ''
+                    lbl.set_text(val)
+
+            factory.connect('setup', on_setup)
+            factory.connect('bind', on_bind)
+            col = Gtk.ColumnViewColumn.new(header_text, factory)
+            col.set_resizable(True)
+            self._csv_column_view.append_column(col)
+
+        for row in rows:
+            self._csv_store.append(_CsvRowObject(row))
+
+        note = _('Showing {r} rows × {c} columns').format(r=len(rows), c=len(headers))
+        if truncated:
+            note += _(' (truncated for speed)')
+        self._table_meta_label.set_text(note)
+        self.table_page.set_visible(True)
 
     def _build_body_tab(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -468,6 +648,7 @@ class ResponseView(Gtk.Box):
                 lambda *_: self._update_match_count(),
             )
 
+        self._body_scrolled = scrolled
         scrolled.set_child(self.body_view)
         box.append(scrolled)
         return box
@@ -552,7 +733,7 @@ class ResponseView(Gtk.Box):
             return
         text = (
             self._current_parsed.formatted_body
-            if formatted and self._current_parsed.is_json and not self._current_parsed.is_truncated
+            if formatted and self._current_parsed.is_formatted and not self._current_parsed.is_truncated
             else self._current_response.body_text
         )
         display = Gdk.Display.get_default()
@@ -618,11 +799,16 @@ class ResponseView(Gtk.Box):
             self.assertions_list.append(row)
 
     def _on_view_mode_toggled(self, button: Gtk.ToggleButton):
+        if self._updating_mode:
+            return
         self._show_formatted = button.get_active()
         self._refresh_body_text()
 
     def _on_wrap_toggled(self, button: Gtk.ToggleButton):
-        mode = Gtk.WrapMode.WORD_CHAR if button.get_active() else Gtk.WrapMode.NONE
+        active = button.get_active()
+        if not self._updating_wrap:
+            self._user_wrap_pref = active
+        mode = Gtk.WrapMode.WORD_CHAR if active else Gtk.WrapMode.NONE
         self.body_view.set_wrap_mode(mode)
 
     def _on_search_changed(self):
@@ -690,7 +876,19 @@ class ResponseView(Gtk.Box):
         self.search_bar.set_search_mode(True)
         self.search_entry.grab_focus()
 
-    def _refresh_body_text(self):
+    def _set_wrap_safely(self, allow_wrap: bool):
+        self._updating_wrap = True
+        try:
+            self.wrap_toggle.set_sensitive(allow_wrap)
+            target = self._user_wrap_pref if allow_wrap else False
+            self.wrap_toggle.set_active(target)
+            self.body_view.set_wrap_mode(
+                Gtk.WrapMode.WORD_CHAR if target else Gtk.WrapMode.NONE
+            )
+        finally:
+            self._updating_wrap = False
+
+    def _refresh_body_text(self, reset_scroll: bool = False):
         self._insert_generation += 1
         generation = self._insert_generation
         if self._insert_idle_id is not None:
@@ -698,7 +896,9 @@ class ResponseView(Gtk.Box):
             self._insert_idle_id = None
 
         if self._current_parsed is None or self._current_parsed.is_binary:
+            set_highlight_syntax(self.body_buffer, False)
             self.body_buffer.set_text('')
+            self._set_wrap_safely(True)
             return
 
         text = (
@@ -707,10 +907,39 @@ class ResponseView(Gtk.Box):
             else self._current_parsed.raw_body
         )
 
-        # Small responses insert immediately; larger responses insert in ~64 KB chunks.
-        chunk_size = 65536
+        # Evaluate long-line & highlight safety for the *currently displayed* view mode.
+        max_line_len = (
+            self._current_parsed.max_line_length
+            if self._show_formatted
+            else measure_max_line_length(text)
+        )
+        allow_wrap = not self._current_parsed.is_truncated and max_line_len <= MAX_LONG_LINE_CHARS
+        self._set_wrap_safely(allow_wrap)
+
+        should_highlight = (
+            bool(self._current_parsed.language_id)
+            and len(text) <= MAX_HIGHLIGHT_BYTES
+            and max_line_len <= MAX_HIGHLIGHT_LINE_CHARS
+        )
+
+        def finish_insert():
+            set_highlight_syntax(self.body_buffer, should_highlight)
+            if reset_scroll and hasattr(self, '_body_scrolled'):
+                vadj = self._body_scrolled.get_vadjustment()
+                hadj = self._body_scrolled.get_hadjustment()
+                if vadj is not None:
+                    vadj.set_value(0.0)
+                if hadj is not None:
+                    hadj.set_value(0.0)
+
+        # Pause syntax highlighting while replacing text so GtkSourceView doesn't re-lex per chunk.
+        set_highlight_syntax(self.body_buffer, False)
+
+        # Small responses insert immediately; larger responses insert in ~32 KB chunks.
+        chunk_size = 32768
         if len(text) <= chunk_size:
             self.body_buffer.set_text(text)
+            finish_insert()
             return
 
         self.body_buffer.set_text('')
@@ -723,14 +952,20 @@ class ResponseView(Gtk.Box):
             pos = offset['pos']
             end_pos = min(pos + chunk_size, len(text))
             end_iter = self.body_buffer.get_end_iter()
-            self.body_buffer.insert(end_iter, text[pos:end_pos])
+            if hasattr(self.body_buffer, 'begin_irreversible_action'):
+                self.body_buffer.begin_irreversible_action()
+                self.body_buffer.insert(end_iter, text[pos:end_pos])
+                self.body_buffer.end_irreversible_action()
+            else:
+                self.body_buffer.insert(end_iter, text[pos:end_pos])
             offset['pos'] = end_pos
             if end_pos >= len(text):
                 self._insert_idle_id = None
+                finish_insert()
                 return GLib.SOURCE_REMOVE
             return GLib.SOURCE_CONTINUE
 
-        self._insert_idle_id = GLib.idle_add(insert_next_chunk)
+        self._insert_idle_id = GLib.idle_add(insert_next_chunk, priority=GLib.PRIORITY_LOW)
 
     def _update_status_badge(self, status_code: int, reason_phrase: str):
         for css in STATUS_CSS_CLASSES:
@@ -784,15 +1019,7 @@ class ResponseView(Gtk.Box):
         if self._current_parsed.is_binary:
             self.emit('toast', _('Cannot copy binary response to clipboard.'))
             return
-        text = (
-            self._current_parsed.formatted_body
-            if self._show_formatted and self._current_parsed.is_json and not self._current_parsed.is_truncated
-            else self._current_response.body_text
-        )
-        display = Gdk.Display.get_default()
-        if display is not None:
-            display.get_clipboard().set(text)
-            self.emit('toast', _('Response copied to clipboard.'))
+        self._copy_body_mode(self._show_formatted)
 
     def _on_save_clicked(self):
         if self._current_response is None:
@@ -841,13 +1068,16 @@ class ResponseView(Gtk.Box):
 
     def show_empty(self):
         """Show the initial empty state."""
+        self._render_generation += 1
         self._stop_loading_animation()
         self._stack.set_visible_child_name('empty')
 
     def show_loading(self):
         """Show the animated loading state with pulsing progress bar and live timer."""
         import time
+        self._render_generation += 1
         self._stop_loading_animation()
+        self._loading_label.set_text(_('Sending request…'))
         self._send_started_at = time.monotonic()
         self._loading_time_label.set_text('0.0 s')
         self._progress_bar.set_visible(True)
@@ -867,6 +1097,7 @@ class ResponseView(Gtk.Box):
 
     def show_error_state(self, err: RequestError):
         """Display a compact inline error page with Send Again and expandable details."""
+        self._render_generation += 1
         self._stop_loading_animation()
         title = _(ERROR_TITLES.get(err.error_type, 'Request Failed'))
         icon_name = 'network-error-symbolic' if err.error_type in ('dns', 'connection') else 'dialog-error-symbolic'
@@ -883,56 +1114,107 @@ class ResponseView(Gtk.Box):
         response: ResponseData,
         assertion_results: list[AssertionResult] | None = None,
     ):
-        """Parse and display a captured HTTP response and optional assertion results."""
+        """Parse off the main thread and display a captured HTTP response smoothly."""
+        self._render_generation += 1
+        render_gen = self._render_generation
+        self._current_response = response
+        self._loading_label.set_text(_('Formatting response…'))
+
+        def worker():
+            parsed = parse_response(response)
+            GLib.idle_add(self._apply_parsed_response, render_gen, response, parsed, assertion_results or [])
+
+        threading.Thread(target=worker, daemon=True, name='reqlab-format').start()
+
+    def _apply_parsed_response(
+        self,
+        render_gen: int,
+        response: ResponseData,
+        parsed: ParsedResponse,
+        assertion_results: list[AssertionResult],
+    ):
+        if render_gen != self._render_generation:
+            return GLib.SOURCE_REMOVE
+
         self._stop_loading_animation()
         self._current_response = response
-        self._current_parsed = parse_response(response)
+        self._current_parsed = parsed
 
-        self._update_status_badge(
-            self._current_parsed.status_code,
-            self._current_parsed.reason_phrase,
-        )
-        self.duration_label.set_text(self._current_parsed.duration_display)
-        self.size_label.set_text(self._current_parsed.size_display)
+        self._update_status_badge(parsed.status_code, parsed.reason_phrase)
+        self.duration_label.set_text(parsed.duration_display)
+        self.size_label.set_text(parsed.size_display)
 
         short_ct = response.content_type.split(';', 1)[0].strip()
         self.content_type_label.set_text(short_ct)
         self.content_type_label.set_visible(bool(short_ct))
 
+        self.format_badge.set_text(parsed.format_label)
+        self.format_badge.set_visible(bool(parsed.format_label))
+
+        img_dims = self._populate_image_preview(response, parsed)
+        self._populate_csv_table(parsed)
+
         details_lines = [
             f'URL: {response.url}',
             f'Protocol: {response.http_version or "HTTP"}',
             f'Content-Type: {response.content_type or "—"}',
+            f'Format: {parsed.format_label}',
             f'Encoding: {response.encoding or "utf-8"}',
-            f'Redirects: {response.redirect_count}',
         ]
+        if parsed.line_count:
+            details_lines.append(f'Lines: {parsed.line_count:,}')
+        if img_dims:
+            details_lines.append(f'Dimensions: {img_dims}')
+        details_lines.append(f'Redirects: {response.redirect_count}')
         if response.redirect_urls:
             details_lines.append('Chain: ' + ' → '.join(response.redirect_urls))
         self._details_label.set_text('\n'.join(details_lines))
 
-        # Disable wrap toggle for truncated large bodies to avoid layout stalls
-        self.wrap_toggle.set_sensitive(not self._current_parsed.is_truncated)
-        if self._current_parsed.is_truncated:
-            self.wrap_toggle.set_active(False)
+        self._updating_mode = True
+        try:
+            self.formatted_btn.set_sensitive(parsed.is_formatted and not parsed.is_truncated)
+            if not parsed.is_formatted and self._show_formatted:
+                self._show_formatted = False
+                self.raw_btn.set_active(True)
+            elif parsed.is_formatted and not self._show_formatted:
+                self._show_formatted = True
+                self.formatted_btn.set_active(True)
+        finally:
+            self._updating_mode = False
 
-        if self._current_parsed.notice:
-            self.notice_banner.set_title(self._current_parsed.notice)
+        if parsed.minified_warning:
+            self.wrap_warn_icon.set_tooltip_text(parsed.minified_warning)
+            self.wrap_warn_icon.set_visible(True)
+        else:
+            self.wrap_warn_icon.set_visible(False)
+
+        if parsed.notice:
+            self.notice_banner.set_title(parsed.notice)
             self.notice_banner.set_revealed(True)
         else:
             self.notice_banner.set_revealed(False)
 
-        self._populate_headers(self._current_parsed.headers)
-        self._populate_cookies(self._current_parsed.headers)
-        self._populate_assertions(assertion_results or [])
-        ctype = response.content_type.lower()
-        if self._current_parsed.is_json:
-            lang = 'json'
-        elif 'html' in ctype:
-            lang = 'html'
-        elif 'xml' in ctype:
-            lang = 'xml'
+        self._populate_headers(parsed.headers)
+        self._populate_cookies(parsed.headers)
+        self._populate_assertions(assertion_results)
+        set_code_language(self.body_buffer, parsed.language_id)
+
+        # Show Preview for raster images (keep Body for SVG & all text/binary-fallback responses)
+        has_preview = self.preview_page.get_visible()
+        has_table = self.table_page.get_visible()
+        show_body_tab = not (parsed.is_binary and has_preview)
+        self.body_page.set_visible(show_body_tab)
+
+        if has_preview and parsed.is_binary:
+            self.view_stack.set_visible_child_name('preview')
+            self._body_dirty = False
+            self.body_buffer.set_text('')
+        elif has_table:
+            self.view_stack.set_visible_child_name('table')
+            self._body_dirty = True
         else:
-            lang = None
-        set_code_language(self.body_buffer, lang)
-        self._refresh_body_text()
+            self.view_stack.set_visible_child_name('body')
+            self._body_dirty = False
+            self._refresh_body_text(reset_scroll=True)
         self._stack.set_visible_child_name('response')
+        return GLib.SOURCE_REMOVE

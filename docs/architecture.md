@@ -7,7 +7,7 @@ Detailed implementation notes kept out of the main `README.md`.
 - **`src/core/`** — UI-independent logic (no GTK / `gi` imports):
   - `http_client.py`: Single persistent background event loop (`reqlab-http-loop`) owning one reused `httpx.AsyncClient`, streaming responses with cancellation checks inside the byte loop, total wall-clock deadlines, per-request timeout overrides, and temp-file spill (>10 MB).
   - `request_builder.py`: Request configuration, query-param merging, header filtering, JSON formatting, and validation for `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, and `OPTIONS`.
-  - `response_parser.py`: Size/duration formatting, binary detection, `Set-Cookie` parsing, and 512 KB preview guard (`MAX_PREVIEW_BYTES`).
+  - `response_parser.py`: Language detection (`JSON`, `NDJSON`, `HTML`, `XML`, `SVG`, `RSS`, `ATOM`, `CSS`, `JS`, `TS`, `YAML`, `MD`, `CSV`, `TSV`, `SQL`, `FORM`, `TOML`, `SH`, `SSE`, `TEXT`), stdlib formatters (including HTML leaf-tag collapsing & inline `<style>` formatting), CSV preview parser, image MIME detection, `Set-Cookie` parsing, and preview/format/highlight safety guards (`MAX_PREVIEW_BYTES = 512 KB`, `MAX_FORMAT_BYTES = 256 KB`, `MAX_LONG_LINE_CHARS = 4,096`, `MAX_HIGHLIGHT_LINE_CHARS = 65,536`).
   - `variables.py`: `{{variable}}` substitution, unresolved-variable detection, and `Bearer` / `Basic` / `API Key` auth application.
   - `assertions.py`: Response assertions for `status`, `elapsed_ms`, `header`, `json_path`, and `body`.
   - `chaining.py`: JSONPath and header variable extraction for request chaining.
@@ -19,7 +19,7 @@ Detailed implementation notes kept out of the main `README.md`.
 - **`src/views/`** — GTK4 + Libadwaita UI:
   - `code_view.py`: Optional `GtkSourceView 5` editor/viewer with matching-bracket highlighting, auto-closing pairs, smart Enter, and automatic `Gtk.TextView` fallback.
   - `request_view.py`: Request tabs, method/URL bar, live JSON validation, Auth, Assertions, and Extract editors.
-  - `response_view.py`: 2-row response chrome, persistent 60/40 draggable split, pulsing progress bar + live timer, status details popover (encoding & redirect chain), `Body` / `Headers` / `Cookies` tabs, `Formatted | Raw` toggle, `Wrap` toggle, 200 ms debounced `Ctrl+F` find with match counts, chunked (~64 KB) buffer insertion, and streaming file save.
+  - `response_view.py`: 2-row response chrome, persistent 60/40 draggable split, off-thread `parse_response()` worker, pulsing progress bar + live timer, status details popover (encoding, line count, dimensions & redirect chain), compact `.format-pill` badge, native `Gtk.Picture` **Preview** tab (images + dual SVG), virtualized `Gtk.ColumnView` **Table** tab (CSV/TSV), `Body` / `Headers` / `Cookies` tabs, `Formatted | Raw` toggle, `Wrap` toggle with inline minified-line warning icon, 200 ms debounced `Ctrl+F` find with match counts, `GLib.PRIORITY_LOW` chunked insertion with paused syntax highlighting & lazy `Body` rendering, and streaming file save.
   - `collections_view.py`, `history_view.py`, `environments_view.py`: Lazily constructed on first sidebar selection to keep cold start fast.
 
 ## Security & Secret Storage

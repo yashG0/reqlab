@@ -29,6 +29,18 @@
   </branding>
 
   <releases>
+    <release version="2.1.0" date="2026-12-20">
+      <description translate="no">
+        <p>ReqLab 2.1.0 — Language-aware response rendering, smooth large-HTML performance, image preview, and CSV table view.</p>
+        <ul>
+          <li>Added off-thread response formatting and auto-detection for JSON, NDJSON, HTML, XML, SVG, RSS, ATOM, CSS, Form URL-encoded, JS, TS, YAML, Markdown, CSV, TSV, SQL, TOML, Shell, and SSE.</li>
+          <li>Added native image Preview tab (PNG, JPEG, WEBP, GIF, BMP, ICO, AVIF, and SVG dual Preview + Body).</li>
+          <li>Added virtualized CSV/TSV Table tab using Gtk.ColumnView + Gio.ListStore.</li>
+          <li>Fixed minified HTML lag (e.g. google.com) with smart wrap guards, low-priority chunked insertion, paused syntax highlighting during inserts, lazy Body rendering, and compact format pill + wrap warning icon.</li>
+          <li>Added inline style block formatting, leaf-tag collapsing, and safe typed script/style handling in the HTML formatter.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.0.0" date="2026-12-19">
       <description translate="no">
         <p>ReqLab 2.0.0 — Rock-solid async lifecycle, Cookies tab, and full multi-tab UX.</p>

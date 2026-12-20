@@ -71,6 +71,13 @@ def set_code_language(buffer, lang_id: str | None):
     buffer.set_language(lang_manager.get_language(lang_id))
 
 
+def set_highlight_syntax(buffer, enabled: bool):
+    """Enable or disable GtkSource.Buffer syntax highlighting (no-op for plain TextBuffer)."""
+    if not HAS_GTK_SOURCE or not isinstance(buffer, GtkSource.Buffer):
+        return
+    buffer.set_highlight_syntax(enabled)
+
+
 def _attach_json_editing_controller(view: Gtk.TextView, buffer: Gtk.TextBuffer):
     """Add IDE-like auto-close pairs, skip-over, and smart Enter for JSON editing."""
     controller = Gtk.EventControllerKey.new()
