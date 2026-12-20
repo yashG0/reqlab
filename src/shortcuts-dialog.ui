@@ -3,7 +3,7 @@
   <object class="AdwShortcutsDialog" id="shortcuts_dialog">
     <child>
       <object class="AdwShortcutsSection">
-        <property name="title" translatable="yes">Shortcuts</property>
+        <property name="title" translatable="yes">Tabs</property>
         <child>
           <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">New Request Tab</property>
@@ -36,14 +36,19 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
-            <property name="title" translatable="yes" context="shortcut window">Focus URL</property>
-            <property name="action-name">win.focus-url</property>
+            <property name="title" translatable="yes" context="shortcut window">Switch to Tab 1–9</property>
+            <property name="accelerator">&lt;Primary&gt;1...9</property>
           </object>
         </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwShortcutsSection">
+        <property name="title" translatable="yes">Request</property>
         <child>
           <object class="AdwShortcutsItem">
-            <property name="title" translatable="yes" context="shortcut window">Find in Response</property>
-            <property name="action-name">win.find-response</property>
+            <property name="title" translatable="yes" context="shortcut window">Focus URL</property>
+            <property name="action-name">win.focus-url</property>
           </object>
         </child>
         <child>
@@ -64,6 +69,22 @@
             <property name="action-name">win.save-request-as</property>
           </object>
         </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwShortcutsSection">
+        <property name="title" translatable="yes">Response &amp; Search</property>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Find in Response / Search Lists</property>
+            <property name="action-name">win.find-response</property>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwShortcutsSection">
+        <property name="title" translatable="yes">General</property>
         <child>
           <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Toggle Sidebar</property>

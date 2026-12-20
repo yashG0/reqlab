@@ -1,9 +1,11 @@
 # List of source files containing translatable strings.
 # Please keep this file sorted alphabetically.
 data/me.yashgaurkar.ReqLab.desktop.in
-data/me.yashgaurkar.ReqLab.metainfo.xml.in
 data/me.yashgaurkar.ReqLab.gschema.xml
+data/me.yashgaurkar.ReqLab.metainfo.xml.in
 src/main.py
+src/shortcuts-dialog.ui
+src/views/code_view.py
 src/views/collections_view.py
 src/views/environments_view.py
 src/views/history_view.py

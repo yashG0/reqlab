@@ -378,9 +378,9 @@ class HttpClient:
                 message=f'Request timed out after {effective_timeout:g}s (total deadline).',
                 details=str(exc),
             ) from exc
-        except asyncio.CancelledError as exc:
+        except asyncio.CancelledError:
             logger.info('Request cancelled: %s %s', req_kwargs['method'], req_kwargs['url'])
-            raise RequestError(error_type='cancelled', message='Request cancelled.') from exc
+            raise
         except httpx.TimeoutException as exc:
             logger.warning('Request timed out: %s %s', req_kwargs['method'], req_kwargs['url'])
             raise RequestError(
