@@ -36,3 +36,23 @@ jobs:
           meson setup build
           meson compile -C build
           meson test -C build --print-errorlogs
+
+  gtk-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK4, Libadwaita, and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config libglib2.0-dev libglib2.0-dev-bin xvfb python3-gi python3-httpx gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gtksource-5 gir1.2-secret-1
+
+      - name: Compile gresource bundle
+        run: |
+          meson setup build
+          meson compile -C build
+
+      - name: Run headless GTK smoke tests
+        env:
+          REQLAB_GRESOURCE: build/src/reqlab.gresource
+        run: xvfb-run -a /usr/bin/python3 -m unittest tests.test_gtk_smoke -v
