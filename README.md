@@ -75,7 +75,23 @@ For implementation details and measured benchmarks, see [docs/architecture.md](d
 
 ## Installation
 
-### Build from Source (Meson) *(Recommended)*
+### Flatpak Bundle (Linux x86_64) *(Recommended)*
+
+Download `ReqLab-x86_64.flatpak` from the [Releases](https://github.com/yashG0/reqlab/releases) page (uses GNOME Platform `51` with bundled `httpx` — consistent across distros):
+
+```bash
+flatpak install --user ReqLab-x86_64.flatpak
+flatpak run me.yashgaurkar.ReqLab
+```
+
+To build the Flatpak locally from [`packaging/me.yashgaurkar.ReqLab.json`](packaging/me.yashgaurkar.ReqLab.json):
+
+```bash
+flatpak-builder --force-clean --user --install build-flatpak packaging/me.yashgaurkar.ReqLab.json
+flatpak run me.yashgaurkar.ReqLab
+```
+
+### Build from Source (Meson)
 
 **Dependencies:** Python 3, GTK 4, Libadwaita (`python-gobject`), `python-httpx`, `libsecret`, Meson, Ninja *(optional: `gtksourceview5` for syntax highlighting, `jetbrains-mono` font for code views)*.
 
@@ -90,7 +106,7 @@ reqlab
 
 ### AppImage (Linux x86_64)
 
-Download `ReqLab-x86_64.AppImage` from the [Releases](https://github.com/yashG0/reqlab/releases) page *(note: GTK4/Libadwaita AppImages depend on host system libraries and may vary across distros; building with Meson or Flatpak is more reliable)*:
+Download `ReqLab-x86_64.AppImage` from the [Releases](https://github.com/yashG0/reqlab/releases) page *(note: GTK4/Libadwaita AppImages depend on host system libraries and may vary across distros; Flatpak or Meson is more reliable)*:
 
 ```bash
 chmod +x ReqLab-x86_64.AppImage
@@ -101,13 +117,6 @@ To build locally (requires `appimagetool` and `rsvg-convert`):
 
 ```bash
 ./packaging/build-appimage.sh
-```
-
-A Flatpak manifest is also available at [`packaging/me.yashgaurkar.ReqLab.json`](packaging/me.yashgaurkar.ReqLab.json) (pinned to GNOME Platform `51` with bundled `httpx`):
-
-```bash
-flatpak-builder --force-clean --user --install build-flatpak packaging/me.yashgaurkar.ReqLab.json
-flatpak run me.yashgaurkar.ReqLab
 ```
 
 ---
