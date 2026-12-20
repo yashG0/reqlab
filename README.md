@@ -103,7 +103,12 @@ To build locally (requires `appimagetool` and `rsvg-convert`):
 ./packaging/build-appimage.sh
 ```
 
-A Flatpak manifest is also available at [`packaging/me.yashgaurkar.ReqLab.json`](packaging/me.yashgaurkar.ReqLab.json).
+A Flatpak manifest is also available at [`packaging/me.yashgaurkar.ReqLab.json`](packaging/me.yashgaurkar.ReqLab.json) (pinned to GNOME Platform `51` with bundled `httpx`):
+
+```bash
+flatpak-builder --force-clean --user --install build-flatpak packaging/me.yashgaurkar.ReqLab.json
+flatpak run me.yashgaurkar.ReqLab
+```
 
 ---
 

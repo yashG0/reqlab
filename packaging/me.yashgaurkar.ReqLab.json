@@ -1,7 +1,7 @@
 {
     "id" : "me.yashgaurkar.ReqLab",
     "runtime" : "org.gnome.Platform",
-    "runtime-version" : "master",
+    "runtime-version" : "51",
     "sdk" : "org.gnome.Sdk",
     "command" : "reqlab",
     "finish-args" : [
@@ -24,6 +24,7 @@
         "*.a"
     ],
     "modules" : [
+        "python3-httpx.json",
         {
             "name" : "reqlab",
             "builddir" : true,
