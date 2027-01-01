@@ -249,17 +249,45 @@ class ReqlabApplication(Adw.Application):
             subtitle=_('Automatically follow HTTP 3xx redirects'),
             active=True,
         )
+        cookies_row = Adw.SwitchRow(
+            title=_('Store Cookies'),
+            subtitle=_('Send cookies from previous responses on subsequent requests'),
+            active=True,
+        )
+        clear_cookies_row = Adw.ActionRow(
+            title=_('Session Cookies'),
+            subtitle=_('Automatically cleared when the active environment changes'),
+        )
+        clear_cookies_btn = Gtk.Button(label=_('Clear Cookies'))
+        clear_cookies_btn.set_valign(Gtk.Align.CENTER)
+
+        def on_clear_cookies(_btn):
+            active_win = self.props.active_window
+            if active_win is not None and hasattr(active_win, 'clear_cookies'):
+                active_win.clear_cookies()
+
+        clear_cookies_btn.connect('clicked', on_clear_cookies)
+        clear_cookies_row.add_suffix(clear_cookies_btn)
+
         if self.settings is not None:
             limit_active = self.settings.get_boolean('limit-timeout')
             limit_row.set_active(limit_active)
             timeout_row.set_sensitive(limit_active)
             timeout_row.set_value(self.settings.get_int('request-timeout'))
             redirects_row.set_active(self.settings.get_boolean('follow-redirects'))
+            cookies_row.set_active(self.settings.get_boolean('store-cookies'))
 
             def on_limit_toggled(row, _p):
                 enabled = row.get_active()
                 self.settings.set_boolean('limit-timeout', enabled)
                 timeout_row.set_sensitive(enabled)
+
+            def on_cookies_toggled(row, _p):
+                enabled = row.get_active()
+                self.settings.set_boolean('store-cookies', enabled)
+                active_win = self.props.active_window
+                if active_win is not None and hasattr(active_win, 'http_client'):
+                    active_win.http_client.set_store_cookies(enabled)
 
             limit_row.connect('notify::active', on_limit_toggled)
             timeout_row.connect(
@@ -270,9 +298,12 @@ class ReqlabApplication(Adw.Application):
                 'notify::active',
                 lambda row, _p: self.settings.set_boolean('follow-redirects', row.get_active()),
             )
+            cookies_row.connect('notify::active', on_cookies_toggled)
         network_group.add(limit_row)
         network_group.add(timeout_row)
         network_group.add(redirects_row)
+        network_group.add(cookies_row)
+        network_group.add(clear_cookies_row)
         page.add(network_group)
 
         dialog.add(page)

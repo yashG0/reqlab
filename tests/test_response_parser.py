@@ -112,10 +112,34 @@ class TestResponseParser(unittest.TestCase):
 
         ndjson = b'{"id":1}\n{"id":2}\n'
         parsed_nd = parse_response(_make_response(ndjson, 'application/x-ndjson'))
-        self.assertEqual(parsed_nd.format_label, 'NDJSON')
+        self.assertEqual(parsed_nd.format_label, 'JSON Lines')
         self.assertEqual(parsed_nd.file_ext, 'ndjson')
         self.assertTrue(parsed_nd.is_json)
         self.assertTrue(parsed_nd.is_formatted)
+        self.assertTrue(parsed_nd.has_json_tree)
+        self.assertEqual(parsed_nd.json_data, [{'id': 1}, {'id': 2}])
+
+    def test_jsonl_valid_and_invalid_line_reporting(self):
+        jsonl = b'{"id":1,"ok":true}\n{broken line}\n{"id":3}\n'
+        parsed = parse_response(_make_response(jsonl, 'application/jsonl; charset=utf-8'))
+        self.assertEqual(parsed.language_id, 'json')
+        self.assertEqual(parsed.format_label, 'JSON Lines')
+        self.assertEqual(parsed.file_ext, 'jsonl')
+        self.assertTrue(parsed.is_json)
+        self.assertTrue(parsed.is_formatted)
+        self.assertTrue(parsed.has_json_tree)
+        self.assertEqual(parsed.json_data, [{'id': 1, 'ok': True}, {'id': 3}])
+        self.assertIn('{\n  "id": 1,\n  "ok": true\n}', parsed.formatted_body)
+        self.assertIn('{broken line}', parsed.formatted_body)
+        self.assertIn('line 2', parsed.notice.lower())
+
+        all_bad = b'not-json-1\nnot-json-2\n'
+        parsed_bad = parse_response(_make_response(all_bad, 'application/jsonl'))
+        self.assertEqual(parsed_bad.format_label, 'JSON Lines')
+        self.assertFalse(parsed_bad.is_formatted)
+        self.assertFalse(parsed_bad.has_json_tree)
+        self.assertEqual(parsed_bad.formatted_body, all_bad.decode('utf-8'))
+        self.assertIn('1, 2', parsed_bad.notice)
 
     def test_detect_language_rest_formats(self):
         self.assertEqual(detect_language('application/javascript', ''), ('js', 'JS', 'js'))

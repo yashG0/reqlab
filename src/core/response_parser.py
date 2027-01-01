@@ -190,8 +190,10 @@ def detect_language(content_type: str, text: str) -> tuple[str | None, str, str]
 
     # Content-Type matching
     if mime:
-        if 'ndjson' in mime or 'jsonlines' in mime or 'json-seq' in mime:
-            return ('json', 'NDJSON', 'ndjson')
+        if 'jsonl' in mime or 'jsonlines' in mime:
+            return ('json', 'JSON Lines', 'jsonl')
+        if 'ndjson' in mime or 'json-seq' in mime:
+            return ('json', 'JSON Lines', 'ndjson')
         if 'json' in mime:
             return ('json', 'JSON', 'json')
         if mime == 'image/svg+xml':
@@ -541,23 +543,35 @@ def _format_form_urlencoded(text: str) -> tuple[str, bool]:
     return result, result != text
 
 
-def _format_ndjson(text: str) -> tuple[str, bool, str]:
-    """Format newline-delimited JSON line by line."""
+def _format_ndjson(text: str) -> tuple[str, bool, str, list[object] | None]:
+    """Format newline-delimited JSON / JSON Lines line by line, reporting invalid line numbers."""
     lines_out: list[str] = []
-    any_ok = False
-    for raw_line in text.splitlines():
+    parsed_items: list[object] = []
+    invalid_lines: list[int] = []
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
         stripped = raw_line.strip()
         if not stripped:
             continue
         try:
             obj = json.loads(stripped)
             lines_out.append(json.dumps(obj, indent=2, ensure_ascii=False))
-            any_ok = True
+            parsed_items.append(obj)
         except json.JSONDecodeError:
             lines_out.append(raw_line)
-    if any_ok:
-        return '\n'.join(lines_out), True, ''
-    return text, False, 'Could not parse NDJSON lines. Showing raw text.'
+            invalid_lines.append(lineno)
+
+    err_note = ''
+    if invalid_lines:
+        if len(invalid_lines) == 1:
+            err_note = f'Invalid JSON on line {invalid_lines[0]}. Showing raw text for that line.'
+        else:
+            shown = ', '.join(str(n) for n in invalid_lines[:5])
+            extra = f' (+{len(invalid_lines) - 5} more)' if len(invalid_lines) > 5 else ''
+            err_note = f'Invalid JSON on lines {shown}{extra}. Showing raw text for invalid lines.'
+
+    if parsed_items:
+        return '\n'.join(lines_out), True, err_note, parsed_items
+    return text, False, err_note or 'Could not parse JSON Lines. Showing raw text.', None
 
 
 def parse_response(
@@ -616,28 +630,36 @@ def parse_response(
             f'Response is large ({size_display}). Showing the first '
             f'{format_size(max_preview_bytes)}. Use Save or Copy for the full body.'
         )
-        # Still parse JSON up to MAX_TREE_JSON_BYTES for the lazy virtualized Tree view
-        if (
-            lang_id == 'json'
-            and format_label != 'NDJSON'
-            and response.size_bytes <= MAX_TREE_JSON_BYTES
-        ):
-            try:
-                json_data = json.loads(raw_text)
-                if isinstance(json_data, (dict, list)):
+        # Still parse JSON / JSON Lines up to MAX_TREE_JSON_BYTES for the lazy virtualized Tree view
+        if lang_id == 'json' and response.size_bytes <= MAX_TREE_JSON_BYTES:
+            if format_label == 'JSON Lines':
+                _fmt, ok, err_note, items = _format_ndjson(raw_text)
+                if ok and items:
+                    json_data = items
                     has_json_tree = True
                     is_json = True
-            except json.JSONDecodeError:
-                json_data = None
+                if err_note:
+                    notices.append(err_note)
+            else:
+                try:
+                    json_data = json.loads(raw_text)
+                    if isinstance(json_data, (dict, list)):
+                        has_json_tree = True
+                        is_json = True
+                except json.JSONDecodeError:
+                    json_data = None
     else:
         raw_preview = raw_text
         formatted_preview = raw_text
         can_format = bool(raw_text.strip()) and response.size_bytes <= max_format_bytes
 
         if can_format:
-            if format_label == 'NDJSON':
-                formatted_preview, is_formatted, err_note = _format_ndjson(raw_text)
+            if format_label == 'JSON Lines':
+                formatted_preview, is_formatted, err_note, items = _format_ndjson(raw_text)
                 is_json = is_formatted
+                if items:
+                    json_data = items
+                    has_json_tree = True
                 if err_note:
                     notices.append(err_note)
             elif lang_id == 'json':
@@ -665,15 +687,24 @@ def parse_response(
             notices.append(
                 f'Large {format_label} response ({size_display}); auto-formatting skipped for speed.'
             )
-            if lang_id == 'json' and format_label != 'NDJSON' and response.size_bytes <= MAX_TREE_JSON_BYTES:
-                try:
-                    parsed = json.loads(raw_text)
-                    if isinstance(parsed, (dict, list)):
-                        json_data = parsed
+            if lang_id == 'json' and response.size_bytes <= MAX_TREE_JSON_BYTES:
+                if format_label == 'JSON Lines':
+                    _fmt, ok, err_note, items = _format_ndjson(raw_text)
+                    if ok and items:
+                        json_data = items
                         has_json_tree = True
                         is_json = True
-                except json.JSONDecodeError:
-                    pass
+                    if err_note:
+                        notices.append(err_note)
+                else:
+                    try:
+                        parsed = json.loads(raw_text)
+                        if isinstance(parsed, (dict, list)):
+                            json_data = parsed
+                            has_json_tree = True
+                            is_json = True
+                    except json.JSONDecodeError:
+                        pass
 
     max_line_len = measure_max_line_length(formatted_preview)
     has_long_lines = max_line_len > MAX_LONG_LINE_CHARS

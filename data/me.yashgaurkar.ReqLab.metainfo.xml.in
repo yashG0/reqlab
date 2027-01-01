@@ -29,6 +29,18 @@
   </branding>
 
   <releases>
+    <release version="2.3.0" date="2027-01-01">
+      <description translate="no">
+        <p>ReqLab 2.3.0 — UI/UX polish, JSON Lines support, stronger secret protection, and reliability fixes.</p>
+        <ul>
+          <li>Added full application/jsonl support with "JSON Lines" badge, line-by-line formatting, invalid line-number notices, and lazy Tree view.</li>
+          <li>Replaced the full-width invalid JSON banner with a compact dismissable inline notice with full-text tooltip.</li>
+          <li>Added compact two-column response Headers table with per-row copy, clear request/response pane separation, and live debounced divider persistence.</li>
+          <li>Masked plaintext secrets in history (headers, params, body), moved saved-request secrets to libsecret with backup-first migration, and extended export redaction to params and body.</li>
+          <li>Fixed text-only multipart encoding and repeated keys, large-response temp file cleanup, cookie carry-over (Store Cookies toggle, Clear Cookies action, auto-clear on environment switch), and missing upload file errors/handle leaks.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.2.0" date="2026-12-20">
       <description translate="no">
         <p>ReqLab 2.2.0 — Virtualized JSON Tree view, headless GTK4 CI smoke tests, sensitive header hygiene, and polish.</p>

@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://github.com/yashG0/reqlab/actions/workflows/ci.yml"><img src="https://github.com/yashG0/reqlab/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/yashG0/reqlab/releases/tag/v2.2.0"><img src="https://img.shields.io/badge/version-2.2.0-3584e4?style=flat-square" alt="Version 2.2.0" /></a>
+    <a href="https://github.com/yashG0/reqlab/releases/tag/v2.3.0"><img src="https://img.shields.io/badge/version-2.3.0-3584e4?style=flat-square" alt="Version 2.3.0" /></a>
     <img src="https://img.shields.io/badge/platform-Linux-2d2d2d?style=flat-square&logo=linux&logoColor=white" alt="Platform Linux" />
     <img src="https://img.shields.io/badge/UI-GTK4%20%2B%20Libadwaita-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GTK4 + Libadwaita" />
     <a href="COPYING"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-green?style=flat-square" alt="GPL-3.0-or-later" /></a>
@@ -141,7 +141,7 @@ To build locally (requires `appimagetool` and `rsvg-convert`):
 
 ## Testing
 
-The automated test suite (**60 tests**) covers both the UI-independent layers (`core/`, `database/`, `services/`) and a headless **GTK4/Libadwaita smoke suite** (`tests/test_gtk_smoke.py`) run under `xvfb-run` in CI.
+The automated test suite (**68 tests**) covers both the UI-independent layers (`core/`, `database/`, `services/`) and a headless **GTK4/Libadwaita smoke suite** (`tests/test_gtk_smoke.py`) run under `xvfb-run` in CI.
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -172,7 +172,7 @@ reqlab/
 │   ├── main.py          # Application entry point, logging, theme & preferences
 │   ├── window.py        # Main window, tabs, actions, and orchestration
 │   └── style.css        # Restrained semantic Libadwaita styling
-└── tests/               # Unit, lifecycle & headless GTK4 smoke tests (60 tests)
+└── tests/               # Unit, lifecycle & headless GTK4 smoke tests (68 tests)
 ```
 
 ---

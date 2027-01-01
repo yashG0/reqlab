@@ -26,7 +26,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .core.assertions import evaluate_assertions
 from .core.chaining import extract_variables
-from .core.http_client import CancellationToken, HttpClient, RequestError, ResponseData
+from .core.http_client import CancellationToken, HttpClient, RequestError, ResponseData, cleanup_response_temp_file
 from .core.request_builder import RequestConfig
 from .core.variables import apply_auth_to_config, resolve_request_config
 from .database.models import HistoryEntry, SavedRequest
@@ -72,9 +72,18 @@ class ReqlabWindow(Adw.ApplicationWindow):
     def __init__(self, settings=None, **kwargs):
         super().__init__(**kwargs)
         self.settings = settings
-        self.http_client = HttpClient()
+        store_cookies = (
+            self.settings.get_boolean('store-cookies')
+            if self.settings is not None
+            else True
+        )
+        self.http_client = HttpClient(store_cookies=store_cookies)
         self.repository = ReqLabRepository()
         self.secrets = SecretService()
+        try:
+            self.repository.migrate_plaintext_secrets(secrets=self.secrets)
+        except Exception as exc:
+            logger.warning('Secret migration skipped: %s', exc)
         self._tab_state: dict[Adw.TabPage, dict] = {}
         self._closed_tabs: list[dict] = []
         self._active_env_vars: dict[str, str] = {}
@@ -203,6 +212,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
         export_curl_action.connect('activate', self._on_export_curl_action)
         self.add_action(export_curl_action)
 
+        clear_cookies_action = Gio.SimpleAction.new('clear-cookies', None)
+        clear_cookies_action.connect('activate', lambda *_: self.clear_cookies())
+        self.add_action(clear_cookies_action)
+
         app = self.get_application()
         if app is not None:
             app.set_accels_for_action('win.toggle-sidebar', ['F9'])
@@ -215,7 +228,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 app.set_accels_for_action(f'win.select-tab-{idx}', [f'<control>{idx}'])
             app.set_accels_for_action('win.save-request', ['<control>s'])
             app.set_accels_for_action('win.save-request-as', ['<control><shift>s'])
-            app.set_accels_for_action('win.send-request', ['<control>Return'])
+            app.set_accels_for_action('win.send-request', ['<control>Return', '<control>KP_Enter'])
             app.set_accels_for_action('win.focus-url', ['<control>l'])
             app.set_accels_for_action('win.find-response', ['<control>f'])
 
@@ -305,6 +318,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
         view.connect('cancel-requested', lambda _v, p=page: self._on_cancel_requested(p))
         view.connect('save-requested', lambda v, cfg, p=page: self._on_save_requested(p, v, cfg))
         view.connect('dirty-changed', lambda _v, p=page: self._on_tab_dirty_changed(p))
+        view.connect('paned-position-changed', self._on_paned_position_changed)
         view.connect('toast', lambda _v, msg: self.show_toast(msg))
 
         self.request_tab_view.set_selected_page(page)
@@ -404,6 +418,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
             if state.get('cancel_token') is not None:
                 state['cancel_token'].cancel()
             if isinstance(view, RequestView):
+                view.cleanup_response()
                 cfg = view.get_request_config()
                 if cfg.url.strip() or cfg.body.strip() or state.get('saved_request') is not None:
                     self._closed_tabs.append({
@@ -520,11 +535,18 @@ class ReqlabWindow(Adw.ApplicationWindow):
             self._env_options = [(None, _('No Environment'))]
             active_idx = 0
             active_vars: dict[str, str] = {}
+            active_env_id = None
             for idx, env in enumerate(envs, start=1):
                 self._env_options.append((env.id, env.name))
                 if env.is_active:
                     active_idx = idx
+                    active_env_id = env.id
                     active_vars = env.variables
+
+            prev_env_id = getattr(self, '_last_active_env_id', active_env_id)
+            if active_env_id != prev_env_id:
+                self.http_client.clear_cookies()
+            self._last_active_env_id = active_env_id
 
             self.env_dropdown.set_model(
                 Gtk.StringList.new([label for _, label in self._env_options])
@@ -542,6 +564,11 @@ class ReqlabWindow(Adw.ApplicationWindow):
             if isinstance(child, RequestView):
                 child.set_environment_variables(self._active_env_vars)
 
+    def clear_cookies(self):
+        """Clear all session cookies stored by the HTTP client."""
+        self.http_client.clear_cookies()
+        self.show_toast(_('Cookies cleared.'))
+
     def _on_env_dropdown_selected(self, dropdown: Gtk.DropDown, _pspec):
         if self._updating_env_dropdown:
             return
@@ -549,12 +576,18 @@ class ReqlabWindow(Adw.ApplicationWindow):
         if 0 <= idx < len(self._env_options):
             env_id = self._env_options[idx][0]
             self.repository.set_active_environment(env_id)
+            self._last_active_env_id = env_id
+            self.http_client.clear_cookies()
             active_env = self.repository.get_active_environment()
             self._broadcast_env_vars(
                 {} if active_env is None else resolve_environment_variables(active_env.variables, self.secrets)
             )
             if self.environments_view is not None:
                 self.environments_view.refresh()
+
+    def _on_paned_position_changed(self, _view: RequestView, pos: int):
+        if self.settings is not None and pos > 0:
+            self.settings.set_int('paned-position', pos)
 
     def _on_close_request(self, _window):
         if self.settings is not None:
@@ -565,6 +598,10 @@ class ReqlabWindow(Adw.ApplicationWindow):
             _page, view = self._get_active_tab()
             if view is not None:
                 self.settings.set_int('paned-position', view.get_paned_position())
+        for i in range(self.request_tab_view.get_n_pages()):
+            child = self.request_tab_view.get_nth_page(i).get_child()
+            if isinstance(child, RequestView):
+                child.cleanup_response()
         self.http_client.close()
         self.repository.close()
         return False
@@ -651,6 +688,8 @@ class ReqlabWindow(Adw.ApplicationWindow):
             if self.settings is not None
             else True
         )
+        if self.settings is not None:
+            self.http_client.set_store_cookies(self.settings.get_boolean('store-cookies'))
 
         self.http_client.send_in_background(
             send_config,
@@ -672,6 +711,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
     ):
         state = self._tab_state.get(page)
         if state is None or request_id != state['request_id']:
+            cleanup_response_temp_file(response)
             return GLib.SOURCE_REMOVE
         state['cancel_token'] = None
         view.set_sending(False)
@@ -828,7 +868,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 auth_config=auth_safe,
                 created_at=current.created_at,
             )
-            saved_res = self.repository.save_request(updated)
+            saved_res = self.repository.save_request(updated, secrets=self.secrets)
             state['saved_request'] = saved_res
             state['dirty'] = False
             self._refresh_tab_label(page)
@@ -893,7 +933,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 body=config.body,
                 auth_config=auth_safe,
             )
-            saved_res = self.repository.save_request(saved)
+            saved_res = self.repository.save_request(saved, secrets=self.secrets)
             if page in self._tab_state:
                 self._tab_state[page]['saved_request'] = saved_res
                 self._tab_state[page]['dirty'] = False
@@ -916,6 +956,7 @@ class ReqlabWindow(Adw.ApplicationWindow):
                 return
 
         secret_value = None
+        saved = self.repository.get_request(saved.id, secrets=self.secrets) or saved
         secret_ref = saved.auth_config.get('secret_ref')
         if secret_ref:
             secret_value = self.secrets.get_secret(str(secret_ref))

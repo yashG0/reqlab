@@ -100,6 +100,37 @@ class TestExportAndAssertions(unittest.TestCase):
         hdrs_raw = {h['key']: h['value'] for h in unredacted['requests'][0]['headers']}
         self.assertEqual(hdrs_raw['Authorization'], 'Bearer raw-secret-value')
 
+    def test_export_redacts_sensitive_params_and_body(self):
+        cols = [Collection(id=1, name='OAuth')]
+        reqs = [
+            SavedRequest(
+                id=3,
+                collection_id=1,
+                name='Token',
+                method='POST',
+                url='https://api.example.com/token',
+                params=[
+                    KeyValueEntry('token', 'raw-param-tok'),
+                    KeyValueEntry('scope', 'read'),
+                ],
+                headers=[KeyValueEntry('Cookie', 'sid=raw-cookie')],
+                body_mode='json',
+                body='{"password":"pw1","client_secret":"cs1","grant_type":"password"}',
+            )
+        ]
+        redacted = json.loads(export_collection_json(cols, reqs, redact_sensitive=True))
+        exported_req = redacted['requests'][0]
+        params = {p['key']: p['value'] for p in exported_req['params']}
+        hdrs = {h['key']: h['value'] for h in exported_req['headers']}
+        body_obj = json.loads(exported_req['body'])
+
+        self.assertEqual(params['token'], '{{REDACTED}}')
+        self.assertEqual(params['scope'], 'read')
+        self.assertEqual(hdrs['Cookie'], '{{REDACTED}}')
+        self.assertEqual(body_obj['password'], '{{REDACTED}}')
+        self.assertEqual(body_obj['client_secret'], '{{REDACTED}}')
+        self.assertEqual(body_obj['grant_type'], 'password')
+
     def test_import_postman_v2_collection(self):
         postman = {
             'info': {
@@ -131,7 +162,7 @@ class TestExportAndAssertions(unittest.TestCase):
             body='user=ada\nrole=admin',
         )
         form_kwargs = prepare_request_kwargs(form_cfg)
-        self.assertEqual(form_kwargs['data'], {'user': 'ada', 'role': 'admin'})
+        self.assertEqual(form_kwargs['data'], [('user', 'ada'), ('role', 'admin')])
 
         with tempfile.TemporaryDirectory() as tmpdir:
             sample = Path(tmpdir) / 'note.txt'
@@ -143,9 +174,11 @@ class TestExportAndAssertions(unittest.TestCase):
                 body=f'title=notes\nfile=@{sample}',
             )
             mp_kwargs = prepare_request_kwargs(mp_cfg)
-            self.assertEqual(mp_kwargs['data'], {'title': 'notes'})
-            self.assertIn('file', mp_kwargs['files'])
-            mp_kwargs['files']['file'][1].close()
+            parts = mp_kwargs['files']
+            self.assertEqual(parts[0], ('title', (None, 'notes')))
+            self.assertEqual(parts[1][0], 'file')
+            self.assertEqual(parts[1][1][0], 'note.txt')
+            parts[1][1][1].close()
 
     def test_response_assertions(self):
         body = json.dumps({'user': {'name': 'Ada'}, 'items': [{'id': 42}]}).encode('utf-8')

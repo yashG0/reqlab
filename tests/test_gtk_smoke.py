@@ -49,8 +49,15 @@ class TestGtkViewsSmoke(unittest.TestCase):
 
         # JSON
         json_b = b'{"ok":true,"items":[1,2,3]}'
-        r_json = ResponseData(200, 'OK', [('Content-Type', 'application/json')], json_b, json_b.decode(), 'application/json', 10.0, len(json_b), 'https://example.com/a')
+        r_json = ResponseData(200, 'OK', [('Content-Type', 'application/json'), ('X-Test', '123')], json_b, json_b.decode(), 'application/json', 10.0, len(json_b), 'https://example.com/a')
         rv._apply_parsed_response(rv._render_generation, r_json, parse_response(r_json), [])
+        # Verify compact two-column Headers table (1 header row + 2 data rows)
+        hdr_count = 0
+        child = rv.headers_list.get_first_child()
+        while child is not None:
+            hdr_count += 1
+            child = child.get_next_sibling()
+        self.assertEqual(hdr_count, 3)
         self.assertEqual(rv.format_badge.get_text(), 'JSON')
         self.assertTrue(rv.body_page.get_visible())
         self.assertTrue(rv.tree_page.get_visible())
@@ -61,6 +68,16 @@ class TestGtkViewsSmoke(unittest.TestCase):
         rv.view_stack.set_visible_child_name('tree')
         self.assertIsNotNone(rv._json_tree_view.get_model())
 
+        # JSON Lines (application/jsonl) with one invalid line
+        jsonl_b = b'{"a":1}\n{bad}\n{"a":2}\n'
+        r_jsonl = ResponseData(200, 'OK', [('Content-Type', 'application/jsonl')], jsonl_b, jsonl_b.decode(), 'application/jsonl', 9.0, len(jsonl_b), 'https://example.com/events.jsonl')
+        rv._apply_parsed_response(rv._render_generation, r_jsonl, parse_response(r_jsonl), [])
+        self.assertEqual(rv.format_badge.get_text(), 'JSON Lines')
+        self.assertTrue(rv.tree_page.get_visible())
+        self.assertTrue(rv.formatted_btn.get_sensitive())
+        self.assertIn('line 2', rv.notice_label.get_text().lower())
+        self.assertTrue(rv.notice_bar.get_visible())
+
         # Minified HTML with long line
         long_js = 'a' * 5000
         html_b = f'<!doctype html><html><head><title>T</title></head><body><script>{long_js}</script></body></html>'.encode()
@@ -69,7 +86,7 @@ class TestGtkViewsSmoke(unittest.TestCase):
         self.assertEqual(rv.format_badge.get_text(), 'HTML')
         self.assertTrue(rv.wrap_warn_icon.get_visible())
         self.assertFalse(rv.wrap_toggle.get_sensitive())
-        self.assertFalse(rv.notice_banner.get_revealed())
+        self.assertFalse(rv.notice_bar.get_visible())
 
         # CSV Table tab
         csv_b = b'id,name\n1,Yash\n2,Sam\n'
@@ -97,8 +114,19 @@ class TestGtkViewsSmoke(unittest.TestCase):
         bin_b = b'\x00\x01\x02\x03'
         r_bin = ResponseData(200, 'OK', [('Content-Type', 'application/octet-stream')], bin_b, '', 'application/octet-stream', 5.0, len(bin_b), 'https://example.com/f.bin')
         rv._apply_parsed_response(rv._render_generation, r_bin, parse_response(r_bin), [])
-        self.assertTrue(rv.notice_banner.get_revealed())
+        self.assertTrue(rv.notice_bar.get_visible())
         self.assertEqual(rv.format_badge.get_text(), 'BINARY')
+
+        # Spilled temp file stays alive while displayed (for Save), deleted on clear/replace
+        import tempfile
+        fd, tpath = tempfile.mkstemp(prefix='reqlab-smoke-', suffix='.bin')
+        os.write(fd, b'spilled')
+        os.close(fd)
+        r_spill = ResponseData(200, 'OK', [('Content-Type', 'text/plain')], b'spilled', 'spilled', 'text/plain', 5.0, 7, 'https://example.com/big', temp_file_path=tpath)
+        rv._apply_parsed_response(rv._render_generation, r_spill, parse_response(r_spill), [])
+        self.assertTrue(os.path.exists(tpath))
+        rv.show_empty()
+        self.assertFalse(os.path.exists(tpath))
 
     def test_request_view_auth_sanitization_and_secret_extraction(self):
         from src.views.request_view import RequestView

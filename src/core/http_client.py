@@ -62,6 +62,20 @@ class ResponseData:
     temp_file_path: str = ''
 
 
+def cleanup_response_temp_file(response: ResponseData | None) -> None:
+    """Delete a spilled response temp file if present, safe to call repeatedly."""
+    if response is None or not response.temp_file_path:
+        return
+    path = response.temp_file_path
+    response.temp_file_path = ''
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.debug('Failed to remove temp response file %s: %s', path, exc)
+
+
 class RequestError(Exception):
     """Structured error raised when an HTTP request fails."""
 
@@ -132,20 +146,42 @@ def prepare_request_kwargs(config: RequestConfig) -> dict[str, Any]:
     }
 
     if config.body_mode == 'form' and config.body:
-        kwargs['data'] = dict(_parse_key_value_lines(config.body))
+        kwargs['data'] = _parse_key_value_lines(config.body)
     elif config.body_mode == 'multipart' and config.body:
-        data_fields: dict[str, str] = {}
-        files_fields: dict[str, Any] = {}
-        for key, value in _parse_key_value_lines(config.body):
-            if value.startswith('@') and len(value) > 1:
-                file_path = value[1:]
-                files_fields[key] = (os.path.basename(file_path), open(file_path, 'rb'))
-            else:
-                data_fields[key] = value
-        if data_fields:
-            kwargs['data'] = data_fields
-        if files_fields:
-            kwargs['files'] = files_fields
+        files_parts: list[tuple[str, Any]] = []
+        opened_files: list[Any] = []
+        try:
+            for key, value in _parse_key_value_lines(config.body):
+                if value.startswith('@') and len(value) > 1:
+                    file_path = value[1:]
+                    try:
+                        fh = open(file_path, 'rb')
+                    except FileNotFoundError as exc:
+                        raise RequestError(
+                            error_type='file',
+                            message=f'Upload file not found: {file_path}',
+                            details=str(exc),
+                        ) from exc
+                    except OSError as exc:
+                        raise RequestError(
+                            error_type='file',
+                            message=f'Could not open upload file "{file_path}": {exc.strerror or exc}',
+                            details=str(exc),
+                        ) from exc
+                    opened_files.append(fh)
+                    files_parts.append((key, (os.path.basename(file_path), fh)))
+                else:
+                    # (None, value) forces httpx to emit a multipart/form-data part even for text-only bodies.
+                    files_parts.append((key, (None, value)))
+        except Exception:
+            for fh in opened_files:
+                try:
+                    fh.close()
+                except OSError:
+                    pass
+            raise
+        if files_parts:
+            kwargs['files'] = files_parts
     elif config.body_mode != 'none' and config.body:
         kwargs['content'] = config.body.encode('utf-8')
         if config.body_mode == 'json':
@@ -205,9 +241,15 @@ class HttpClient:
     httpx.AsyncClient connection pools are never accessed from a closed loop.
     """
 
-    def __init__(self, transport: Any = None, default_timeout: float = DEFAULT_TIMEOUT_SECONDS):
+    def __init__(
+        self,
+        transport: Any = None,
+        default_timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        store_cookies: bool = True,
+    ):
         self._transport = transport
         self.default_timeout = default_timeout
+        self._store_cookies = bool(store_cookies)
 
         # Owned background loop state
         self._loop_lock = threading.Lock()
@@ -259,6 +301,33 @@ class HttpClient:
         if self._loop is None:
             raise RequestError(error_type='unknown', message='Failed to start HTTP event loop.')
         return self._loop
+
+    def set_store_cookies(self, enabled: bool) -> None:
+        """Enable or disable persisting Set-Cookie headers across requests."""
+        self._store_cookies = bool(enabled)
+        if not self._store_cookies:
+            self.clear_cookies()
+
+    def clear_cookies(self) -> None:
+        """Clear all cookies stored across shared httpx clients."""
+        with self._loop_lock:
+            loop = self._loop
+
+        if loop is not None and loop.is_running():
+            async def _clear():
+                for client in list(self._clients.values()):
+                    if not client.is_closed:
+                        client.cookies.clear()
+
+            try:
+                fut = asyncio.run_coroutine_threadsafe(_clear(), loop)
+                fut.result(timeout=2.0)
+            except Exception as exc:
+                logger.debug('Failed to clear cookies: %s', exc)
+        else:
+            for client in list(self._clients.values()):
+                if not client.is_closed:
+                    client.cookies.clear()
 
     async def _get_client(self, follow_redirects: bool) -> Any:
         # Only reuse persistent clients when executing on our dedicated loop.
@@ -348,6 +417,7 @@ class HttpClient:
         logger.debug('Sending %s %s', req_kwargs['method'], req_kwargs['url'])
 
         ephemeral_client = None
+        active_client = None
         try:
             shared = await self._get_client(follow_redirects)
             if shared is None:
@@ -358,6 +428,9 @@ class HttpClient:
                 active_client = ephemeral_client
             else:
                 active_client = shared
+
+            if not self._store_cookies:
+                active_client.cookies.clear()
 
             async def _execute():
                 async with active_client.stream(**req_kwargs) as response:
@@ -400,15 +473,22 @@ class HttpClient:
                 details=str(exc),
             ) from exc
         finally:
+            if not self._store_cookies and active_client is not None and not active_client.is_closed:
+                active_client.cookies.clear()
             if ephemeral_client is not None:
                 await ephemeral_client.aclose()
             files_arg = req_kwargs.get('files')
             if isinstance(files_arg, dict):
-                for file_tuple in files_arg.values():
-                    if isinstance(file_tuple, tuple) and len(file_tuple) >= 2:
-                        handle = file_tuple[1]
-                        if hasattr(handle, 'close'):
-                            handle.close()
+                items = list(files_arg.values())
+            elif isinstance(files_arg, list):
+                items = [entry[1] for entry in files_arg if isinstance(entry, tuple) and len(entry) >= 2]
+            else:
+                items = []
+            for file_tuple in items:
+                if isinstance(file_tuple, tuple) and len(file_tuple) >= 2:
+                    handle = file_tuple[1]
+                    if hasattr(handle, 'close'):
+                        handle.close()
 
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         headers_list = list(response.headers.multi_items())

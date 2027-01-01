@@ -31,7 +31,7 @@ from ..core.request_builder import (
     build_headers_dict,
     build_url_with_params,
 )
-from ..core.variables import is_sensitive_plaintext_header
+from ..core.variables import redact_request_fields
 from ..database.models import Collection, SavedRequest
 
 
@@ -137,11 +137,22 @@ def export_collection_json(
     redact_sensitive: bool = True,
 ) -> str:
     """Serialize collections and saved requests into ReqLab's JSON export format."""
-    def _export_header(h) -> dict[str, Any]:
-        value = h.value
-        if redact_sensitive and is_sensitive_plaintext_header(h.key, h.value):
-            value = '{{REDACTED}}'
-        return {'key': h.key, 'value': value, 'enabled': h.enabled}
+    def _serialize_request(req: SavedRequest) -> dict[str, Any]:
+        params = req.params
+        headers = req.headers
+        body = req.body
+        if redact_sensitive:
+            params, headers, body = redact_request_fields(params, headers, req.body_mode, body)
+        return {
+            'name': req.name,
+            'collection_id': req.collection_id,
+            'method': req.method,
+            'url': req.url,
+            'params': [{'key': p.key, 'value': p.value, 'enabled': p.enabled} for p in params],
+            'headers': [{'key': h.key, 'value': h.value, 'enabled': h.enabled} for h in headers],
+            'body_mode': req.body_mode,
+            'body': body,
+        }
 
     payload = {
         'format': 'reqlab-collection',
@@ -154,22 +165,7 @@ def export_collection_json(
             }
             for col in collections
         ],
-        'requests': [
-            {
-                'name': req.name,
-                'collection_id': req.collection_id,
-                'method': req.method,
-                'url': req.url,
-                'params': [
-                    {'key': p.key, 'value': p.value, 'enabled': p.enabled}
-                    for p in req.params
-                ],
-                'headers': [_export_header(h) for h in req.headers],
-                'body_mode': req.body_mode,
-                'body': req.body,
-            }
-            for req in requests
-        ],
+        'requests': [_serialize_request(req) for req in requests],
     }
     return json.dumps(payload, indent=2, ensure_ascii=False)
 

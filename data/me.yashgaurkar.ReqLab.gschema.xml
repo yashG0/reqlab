@@ -43,6 +43,11 @@
       <summary>Follow HTTP redirects</summary>
       <description>Automatically follow 3xx redirect responses.</description>
     </key>
+    <key name="store-cookies" type="b">
+      <default>true</default>
+      <summary>Store cookies between requests</summary>
+      <description>Persist Set-Cookie headers across requests until cleared or environment changes.</description>
+    </key>
     <key name="code-ligatures" type="b">
       <default>false</default>
       <summary>Enable code ligatures</summary>

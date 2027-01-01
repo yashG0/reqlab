@@ -23,7 +23,7 @@ import json
 import logging
 from gettext import gettext as _
 
-from gi.repository import Adw, Gio, GObject, Gtk
+from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
 from ..core.assertions import ASSERTION_OPERATORS, ASSERTION_TARGETS, AssertionResult, AssertionRule
 from ..core.chaining import EXTRACTION_SOURCES, ExtractionRule
@@ -58,6 +58,7 @@ class RequestView(Gtk.Box):
         'save-requested': (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         'toast': (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         'dirty-changed': (GObject.SignalFlags.RUN_FIRST, None, ()),
+        'paned-position-changed': (GObject.SignalFlags.RUN_FIRST, None, (int,)),
     }
 
     def __init__(self):
@@ -103,7 +104,7 @@ class RequestView(Gtk.Box):
         self.url_entry.set_hexpand(True)
         self.url_entry.set_width_chars(14)
         self.url_entry.set_placeholder_text('https://api.example.com/users')
-        self.url_entry.set_tooltip_text(_('Request URL'))
+        self.url_entry.set_tooltip_text(_('Request URL (Ctrl+L)'))
         self.url_entry.set_input_purpose(Gtk.InputPurpose.URL)
         self.url_entry.add_css_class('code')
         self.url_entry.connect('changed', lambda *_: self._on_input_changed())
@@ -158,8 +159,34 @@ class RequestView(Gtk.Box):
         paned.set_vexpand(True)
         paned.set_shrink_start_child(False)
         paned.set_shrink_end_child(False)
+        paned.add_css_class('workspace-paned')
         self._paned = paned
         self._paned_ratio_applied = False
+        self._applying_paned_pos = False
+        self._paned_save_timer_id: int | None = None
+
+        def set_paned_internal(pos: int):
+            self._applying_paned_pos = True
+            try:
+                paned.set_position(pos)
+            finally:
+                self._applying_paned_pos = False
+
+        def on_position_notify(*_args):
+            if self._applying_paned_pos or not self._paned_ratio_applied:
+                return
+            pos = paned.get_position()
+            if pos <= 0:
+                return
+            if self._paned_save_timer_id is not None:
+                GLib.source_remove(self._paned_save_timer_id)
+
+            def flush():
+                self._paned_save_timer_id = None
+                self.emit('paned-position-changed', pos)
+                return GLib.SOURCE_REMOVE
+
+            self._paned_save_timer_id = GLib.timeout_add(150, flush)
 
         def apply_initial_ratio(*_args):
             height = paned.get_height()
@@ -169,19 +196,20 @@ class RequestView(Gtk.Box):
             if not self._paned_ratio_applied:
                 saved_pos = getattr(self, '_saved_paned_pos', 0)
                 if min_pane < saved_pos < height - min_pane:
-                    paned.set_position(saved_pos)
+                    set_paned_internal(saved_pos)
                 else:
-                    paned.set_position(int(height * 0.60))
+                    set_paned_internal(int(height * 0.60))
                 self._paned_ratio_applied = True
             else:
                 # Keep divider within usable bounds when resizing between fullscreen & small window
                 pos = paned.get_position()
                 if pos > height - min_pane:
-                    paned.set_position(max(min_pane, height - min_pane))
+                    set_paned_internal(max(min_pane, height - min_pane))
                 elif pos < min_pane:
-                    paned.set_position(min_pane)
+                    set_paned_internal(min_pane)
 
         paned.connect('notify::height', apply_initial_ratio)
+        paned.connect('notify::position', on_position_notify)
 
         # Request configuration section
         request_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -927,6 +955,10 @@ class RequestView(Gtk.Box):
     def show_response_error(self, err: RequestError):
         """Show the inline error page with Send Again and expandable details."""
         self.response_view.show_error_state(err)
+
+    def cleanup_response(self):
+        """Release any spilled response temp file owned by this tab."""
+        self.response_view.cleanup_temp_file()
 
     def toggle_response_search(self):
         """Open and focus the find bar in the response viewer."""

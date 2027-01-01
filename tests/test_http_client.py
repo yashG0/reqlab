@@ -122,6 +122,129 @@ class TestHttpClientMockTransport(unittest.TestCase):
             asyncio.run(client.send(RequestConfig(url='https://api.example.com/slow'), timeout=0.5))
         self.assertEqual(ctx.exception.error_type, 'timeout')
 
+    def test_text_only_multipart_sent_as_multipart_with_repeated_keys(self):
+        httpx = http_client.httpx
+        captured = {}
+
+        def handler(request):
+            captured['content_type'] = request.headers.get('content-type', '')
+            captured['body'] = request.content
+            return httpx.Response(200, text='ok')
+
+        client = HttpClient(transport=httpx.MockTransport(handler))
+        cfg = RequestConfig(
+            method='POST',
+            url='https://api.example.com/upload',
+            body_mode='multipart',
+            body='name=Ada\ntag=one\ntag=two',
+        )
+        res = asyncio.run(client.send(cfg))
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('multipart/form-data', captured['content_type'])
+        raw = captured['body'].decode('utf-8', errors='replace')
+        self.assertIn('name="name"', raw)
+        self.assertIn('Ada', raw)
+        self.assertIn('one', raw)
+        self.assertIn('two', raw)
+
+    def test_cleanup_response_temp_file_deletes_once_safely(self):
+        import os
+        import tempfile
+        from src.core.http_client import ResponseData, cleanup_response_temp_file
+
+        fd, path = tempfile.mkstemp(prefix='reqlab-test-', suffix='.bin')
+        os.write(fd, b'large-body')
+        os.close(fd)
+        resp = ResponseData(
+            status_code=200,
+            reason_phrase='OK',
+            headers=[],
+            body_bytes=b'large-body',
+            body_text='large-body',
+            content_type='application/octet-stream',
+            elapsed_ms=1.0,
+            size_bytes=10,
+            url='https://api.example.com/big',
+            temp_file_path=path,
+        )
+        self.assertTrue(os.path.exists(path))
+        cleanup_response_temp_file(resp)
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(resp.temp_file_path, '')
+        # Calling again or on None must be a safe no-op
+        cleanup_response_temp_file(resp)
+        cleanup_response_temp_file(None)
+
+    def test_cookies_clear_and_disable_persistence(self):
+        import threading
+        httpx = http_client.httpx
+        seen_cookies = []
+
+        def handler(request):
+            seen_cookies.append(request.headers.get('cookie', ''))
+            return httpx.Response(200, headers={'Set-Cookie': 'sid=abc123; Path=/'}, text='ok')
+
+        client = HttpClient(transport=httpx.MockTransport(handler))
+        try:
+            def send_one():
+                done = threading.Event()
+                client.send_in_background(
+                    RequestConfig(url='https://api.example.com/cookies'),
+                    on_success=lambda _r: done.set(),
+                    on_error=lambda _e: done.set(),
+                )
+                self.assertTrue(done.wait(timeout=3.0))
+
+            send_one()
+            send_one()
+            # Default: cookie carries over
+            self.assertIn('sid=abc123', seen_cookies[1])
+
+            # clear_cookies wipes the jar
+            client.clear_cookies()
+            send_one()
+            self.assertEqual(seen_cookies[2], '')
+
+            # Disabling cookie storage prevents future carry-over
+            client.set_store_cookies(False)
+            send_one()
+            self.assertEqual(seen_cookies[3], '')
+        finally:
+            client.close()
+
+    def test_missing_upload_file_raises_request_error_and_closes_opened_handles(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        opened_handles = []
+        real_open = open
+
+        def tracking_open(path, mode='r', *args, **kwargs):
+            fh = real_open(path, mode, *args, **kwargs)
+            if 'b' in mode:
+                opened_handles.append(fh)
+            return fh
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            good_file = Path(tmpdir) / 'good.txt'
+            good_file.write_bytes(b'ok')
+            missing_file = Path(tmpdir) / 'does-not-exist.bin'
+
+            cfg = RequestConfig(
+                method='POST',
+                url='https://api.example.com/upload',
+                body_mode='multipart',
+                body=f'first=@{good_file}\nsecond=@{missing_file}',
+            )
+            with patch('builtins.open', side_effect=tracking_open):
+                with self.assertRaises(RequestError) as ctx:
+                    prepare_request_kwargs(cfg)
+
+            self.assertEqual(ctx.exception.error_type, 'file')
+            self.assertIn(str(missing_file), ctx.exception.message)
+            self.assertEqual(len(opened_handles), 1)
+            self.assertTrue(opened_handles[0].closed)
+
 
 if __name__ == '__main__':
     unittest.main()

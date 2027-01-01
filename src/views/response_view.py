@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from ..core.assertions import AssertionResult
-from ..core.http_client import RequestError, ResponseData
+from ..core.http_client import RequestError, ResponseData, cleanup_response_temp_file
 from ..core.response_parser import (
     MAX_HIGHLIGHT_BYTES,
     MAX_HIGHLIGHT_LINE_CHARS,
@@ -59,6 +59,7 @@ ERROR_TITLES = {
     'timeout': 'Request Timed Out',
     'connection': 'Connection Failed',
     'http': 'HTTP Error',
+    'file': 'Upload File Error',
     'dependency': 'Missing Dependency',
 }
 
@@ -166,6 +167,7 @@ class ResponseView(Gtk.Box):
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add_css_class('response-pane')
         self._current_response: ResponseData | None = None
         self._current_parsed: ParsedResponse | None = None
         self._show_formatted = True
@@ -420,6 +422,7 @@ class ResponseView(Gtk.Box):
         add_resp_action(_('Copy Raw Body'), lambda: self._copy_body_mode(False))
         add_resp_action(_('Copy Headers'), self._copy_headers_only)
         add_resp_action(_('Save Body…'), self._on_save_clicked)
+        add_resp_action(_('Clear Cookies'), self._on_clear_cookies_action)
         overflow_btn.set_popover(overflow_popover)
         actions_box.append(overflow_btn)
 
@@ -427,9 +430,35 @@ class ResponseView(Gtk.Box):
 
         container.append(status_bar)
 
-        self.notice_banner = Adw.Banner()
-        self.notice_banner.set_revealed(False)
-        container.append(self.notice_banner)
+        # Compact inline notice (replaces full-width Adw.Banner for invalid JSON / parse warnings)
+        self.notice_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.notice_bar.add_css_class('compact-notice')
+        self.notice_bar.set_margin_start(12)
+        self.notice_bar.set_margin_end(12)
+        self.notice_bar.set_margin_top(6)
+        self.notice_bar.set_margin_bottom(2)
+        self.notice_bar.set_halign(Gtk.Align.START)
+        self.notice_bar.set_visible(False)
+
+        notice_icon = Gtk.Image.new_from_icon_name('dialog-warning-symbolic')
+        notice_icon.set_pixel_size(14)
+        notice_icon.set_valign(Gtk.Align.CENTER)
+        self.notice_bar.append(notice_icon)
+
+        self.notice_label = Gtk.Label(xalign=0)
+        self.notice_label.add_css_class('caption')
+        self.notice_label.set_ellipsize(3)  # END
+        self.notice_label.set_hexpand(False)
+        self.notice_bar.append(self.notice_label)
+
+        notice_dismiss = Gtk.Button.new_from_icon_name('window-close-symbolic')
+        notice_dismiss.add_css_class('flat')
+        notice_dismiss.add_css_class('circular')
+        notice_dismiss.add_css_class('compact-notice-close')
+        notice_dismiss.set_tooltip_text(_('Dismiss notice'))
+        notice_dismiss.update_property([Gtk.AccessibleProperty.LABEL], [_('Dismiss notice')])
+        notice_dismiss.connect('clicked', lambda *_: self.notice_bar.set_visible(False))
+        self.notice_bar.append(notice_dismiss)
 
         # Row 2: Merged tabs + body controls (saves an entire row of chrome)
         self.view_stack = Gtk.Stack()
@@ -515,6 +544,7 @@ class ResponseView(Gtk.Box):
         container.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         container.append(tab_row)
         container.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        container.append(self.notice_bar)
         container.append(self.view_stack)
 
         self._stack.add_named(container, 'response')
@@ -891,9 +921,44 @@ class ResponseView(Gtk.Box):
         placeholder.set_margin_top(16)
         placeholder.set_margin_bottom(16)
         self.headers_list.set_placeholder(placeholder)
+        self._header_name_size_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
 
         scrolled.set_child(self.headers_list)
         return scrolled
+
+    def _populate_headers_column_header(self, headers: list[tuple[str, str]]):
+        if not headers:
+            return
+        hdr_row = Gtk.ListBoxRow()
+        hdr_row.set_activatable(False)
+        hdr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        hdr_box.set_margin_top(6)
+        hdr_box.set_margin_bottom(6)
+        hdr_box.set_margin_start(12)
+        hdr_box.set_margin_end(8)
+
+        name_hdr = Gtk.Label(label=_('NAME'), xalign=0)
+        name_hdr.add_css_class('caption-heading')
+        name_hdr.add_css_class('dim-label')
+        name_hdr.set_width_chars(16)
+        name_hdr.set_max_width_chars(24)
+        self._header_name_size_group.add_widget(name_hdr)
+        hdr_box.append(name_hdr)
+
+        val_hdr = Gtk.Label(label=_('VALUE'), xalign=0)
+        val_hdr.add_css_class('caption-heading')
+        val_hdr.add_css_class('dim-label')
+        val_hdr.set_hexpand(True)
+        hdr_box.append(val_hdr)
+
+        hdr_row.set_child(hdr_box)
+        self.headers_list.append(hdr_row)
+
+    def _copy_single_header(self, key: str, value: str):
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.get_clipboard().set(f'{key}: {value}')
+            self.emit('toast', _('Copied header "{name}".').format(name=key))
 
     def _build_cookies_tab(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
@@ -934,6 +999,11 @@ class ResponseView(Gtk.Box):
             row.set_subtitle_selectable(True)
             row.add_css_class('property')
             self.cookies_list.append(row)
+
+    def _on_clear_cookies_action(self):
+        root = self.get_root()
+        if root is not None and hasattr(root, 'clear_cookies'):
+            root.clear_cookies()
 
     def _copy_headers_only(self):
         if self._current_response is None or not self._current_response.headers:
@@ -1210,16 +1280,51 @@ class ResponseView(Gtk.Box):
     def _populate_headers(self, headers: list[tuple[str, str]]):
         while (child := self.headers_list.get_first_child()) is not None:
             self.headers_list.remove(child)
+        self._header_name_size_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
 
         self.headers_page.set_title(
             _('Headers ({n})').format(n=len(headers)) if headers else _('Headers')
         )
 
+        self._populate_headers_column_header(headers)
         for key, value in headers:
-            row = Adw.ActionRow(title=GLib.markup_escape_text(key))
-            row.set_subtitle(GLib.markup_escape_text(value))
-            row.set_subtitle_selectable(True)
-            row.add_css_class('property')
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            row_box.set_margin_top(5)
+            row_box.set_margin_bottom(5)
+            row_box.set_margin_start(12)
+            row_box.set_margin_end(8)
+
+            name_lbl = Gtk.Label(label=key, xalign=0, valign=Gtk.Align.START)
+            name_lbl.add_css_class('code')
+            name_lbl.add_css_class('header-name-col')
+            name_lbl.set_selectable(True)
+            name_lbl.set_width_chars(16)
+            name_lbl.set_max_width_chars(24)
+            name_lbl.set_ellipsize(3)  # END
+            name_lbl.set_tooltip_text(key)
+            self._header_name_size_group.add_widget(name_lbl)
+            row_box.append(name_lbl)
+
+            val_lbl = Gtk.Label(label=value, xalign=0, valign=Gtk.Align.CENTER)
+            val_lbl.add_css_class('code')
+            val_lbl.set_hexpand(True)
+            val_lbl.set_wrap(True)
+            val_lbl.set_wrap_mode(2)  # Pango.WrapMode.WORD_CHAR
+            val_lbl.set_selectable(True)
+            row_box.append(val_lbl)
+
+            copy_btn = Gtk.Button.new_from_icon_name('edit-copy-symbolic')
+            copy_btn.add_css_class('flat')
+            copy_btn.add_css_class('header-copy-btn')
+            copy_btn.set_valign(Gtk.Align.CENTER)
+            copy_btn.set_tooltip_text(_('Copy "{name}: {val}"').format(name=key, val=value[:40]))
+            copy_btn.update_property([Gtk.AccessibleProperty.LABEL], [_('Copy {name} header').format(name=key)])
+            copy_btn.connect('clicked', lambda *_, k=key, v=value: self._copy_single_header(k, v))
+            row_box.append(copy_btn)
+
+            row.set_child(row_box)
             self.headers_list.append(row)
 
     def _on_copy_clicked(self):
@@ -1286,10 +1391,17 @@ class ResponseView(Gtk.Box):
             self._elapsed_timer_id = None
         self._progress_bar.set_visible(False)
 
+    def cleanup_temp_file(self):
+        """Delete the currently displayed response's spilled temp file, if any."""
+        if self._current_response is not None:
+            cleanup_response_temp_file(self._current_response)
+
     def show_empty(self):
         """Show the initial empty state."""
         self._render_generation += 1
         self._stop_loading_animation()
+        self.cleanup_temp_file()
+        self._current_response = None
         self._stack.set_visible_child_name('empty')
 
     def show_loading(self):
@@ -1297,6 +1409,8 @@ class ResponseView(Gtk.Box):
         import time
         self._render_generation += 1
         self._stop_loading_animation()
+        self.cleanup_temp_file()
+        self._current_response = None
         self._loading_label.set_text(_('Sending request…'))
         self._send_started_at = time.monotonic()
         self._loading_time_label.set_text('0.0 s')
@@ -1319,6 +1433,8 @@ class ResponseView(Gtk.Box):
         """Display a compact inline error page with Send Again and expandable details."""
         self._render_generation += 1
         self._stop_loading_animation()
+        self.cleanup_temp_file()
+        self._current_response = None
         title = _(ERROR_TITLES.get(err.error_type, 'Request Failed'))
         icon_name = 'network-error-symbolic' if err.error_type in ('dns', 'connection') else 'dialog-error-symbolic'
         self._error_icon.set_from_icon_name(icon_name)
@@ -1337,6 +1453,8 @@ class ResponseView(Gtk.Box):
         """Parse off the main thread and display a captured HTTP response smoothly."""
         self._render_generation += 1
         render_gen = self._render_generation
+        if self._current_response is not response:
+            self.cleanup_temp_file()
         self._current_response = response
         self._loading_label.set_text(_('Formatting response…'))
 
@@ -1354,6 +1472,8 @@ class ResponseView(Gtk.Box):
         assertion_results: list[AssertionResult],
     ):
         if render_gen != self._render_generation:
+            if response is not self._current_response:
+                cleanup_response_temp_file(response)
             return GLib.SOURCE_REMOVE
 
         self._stop_loading_animation()
@@ -1409,10 +1529,13 @@ class ResponseView(Gtk.Box):
             self.wrap_warn_icon.set_visible(False)
 
         if parsed.notice:
-            self.notice_banner.set_title(parsed.notice)
-            self.notice_banner.set_revealed(True)
+            self.notice_label.set_text(parsed.notice)
+            self.notice_bar.set_tooltip_text(parsed.notice)
+            self.notice_bar.set_visible(True)
         else:
-            self.notice_banner.set_revealed(False)
+            self.notice_label.set_text('')
+            self.notice_bar.set_tooltip_text(None)
+            self.notice_bar.set_visible(False)
 
         self._populate_headers(parsed.headers)
         self._populate_cookies(parsed.headers)
